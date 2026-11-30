@@ -20,9 +20,10 @@
  */
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import type { InferShape, McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
-import { realpathSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 import { summarise } from "./supervisor.js";
 import type { GovernorExtras } from "./supervisor.js";
@@ -48,7 +49,41 @@ const INSTRUCTIONS =
   "to you: it is the only way you can answer another settlement. Set asks_question when you need " +
   "an answer before you can go on, which raises a flag on the letter — then stop and wait; the " +
   "settler answers in this chat, not through the rookery. You can read only the letters you wrote " +
-  "yourself and the posts forwarded to you.";
+  "yourself and the posts forwarded to you. A letter is not part of the repo: if you draft one in a " +
+  "file, put it in .threadlands/letters/ in your folder, which git ignores, and never commit a letter " +
+  "or a draft of one. The rookery keeps its own copy once it is sent.";
+
+/** Where a governor drafts letters: inside its folder, so send_plan can read it, and ignored by git. */
+const DRAFTS = ".threadlands/letters";
+
+/**
+ * Keep `.threadlands/` out of the settlement's repo, so a draft letter can never
+ * be committed. Written to `.git/info/exclude`, not `.gitignore`: it is this
+ * machine's business, and must not show up as a change in the repo either.
+ *
+ * Runs at spawn, so it must never throw: a folder that is not a repo, a git that
+ * is missing or slow, a read-only file — all just mean nothing is written.
+ */
+function ignoreDrafts(cwd: string): void {
+  try {
+    const out = execFileSync("git", ["-C", cwd, "rev-parse", "--git-path", "info/exclude"], {
+      encoding: "utf8",
+      timeout: 2000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!out) return;
+    const file = resolve(cwd, out);
+    const now = existsSync(file) ? readFileSync(file, "utf8") : "";
+    if (/^\/?\.threadlands\/?$/m.test(now)) return;
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(
+      file,
+      `${now && !now.endsWith("\n") ? "\n" : ""}# Threadlands: draft letters for the rookery, never committed\n.threadlands/\n`,
+    );
+  } catch {
+    // Not a repo, or git is not there. Nothing to keep out.
+  }
+}
 
 /** A plan's body is read from the settlement's folder, so keep it sane. */
 const MAX_PLAN_BYTES = 400_000;
@@ -64,6 +99,7 @@ export class GovernorRookery {
 
   /** What this settlement is given at the rookery. Merged with the board's. */
   extrasFor(s: Settlement): GovernorExtras {
+    ignoreDrafts(s.cwd);
     const server = this.serverFor(s.id);
     return {
       options: {
@@ -239,7 +275,10 @@ export class GovernorRookery {
             path: z
               .string()
               .optional()
-              .describe("A markdown file to send instead, inside this settlement's folder. Absolute, or relative to the folder."),
+              .describe(
+                `A markdown file to send instead, inside this settlement's folder. Absolute, or relative to the folder. ` +
+                  `Draft letters in ${DRAFTS}/, which git ignores.`,
+              ),
             asks_question: asks,
           },
           async ({ title, body, path, asks_question }) => {
@@ -248,8 +287,11 @@ export class GovernorRookery {
             if (path && body?.trim()) throw new Error("Give a body or a path, not both.");
             let text: string;
             let name: string | undefined = title;
+            let stray: string | null = null;
             if (path) {
               const file = this.planPath(s, path);
+              const rel = relative(realpathSync(s.cwd), file);
+              if (!rel.startsWith(".threadlands/")) stray = rel;
               text = await readFile(file, "utf8");
               if (!text.trim()) throw new Error(`${file} is empty.`);
               name = title ?? text.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? basename(file);
@@ -265,7 +307,13 @@ export class GovernorRookery {
               !!asks_question,
             );
             this.emit();
-            return this.waiting(l, !!asks_question);
+            return (
+              this.waiting(l, !!asks_question) +
+              (stray
+                ? ` The rookery has its own copy, so ${stray} is not needed for the letter. Unless the settler ` +
+                  `asked for it in the repo, do not commit it: move it to ${DRAFTS}/ or delete it.`
+                : "")
+            );
           },
         ),
 
