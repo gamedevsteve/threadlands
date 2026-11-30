@@ -3445,6 +3445,63 @@ keep.onRemoved((id) => {
   render();
 });
 
+// ── the message box's grip ────────────────────────────────────────────────────
+
+/**
+ * Drag the top edge of the message box up to see more than three lines.
+ * The height is remembered; double-click the edge to go back to three lines.
+ * It never takes more than 70% of the panel, so the conversation stays in view.
+ */
+{
+  const grip = document.getElementById("prompt-grip")!;
+  const MIN = 64;
+  const maxHeight = () => Math.max(MIN, document.querySelector("aside")!.getBoundingClientRect().height * 0.7);
+  let startY = 0;
+  let startH = 0;
+  let saveHeight = 0;
+
+  const setHeight = (px: number | null): void => {
+    if (px === null) promptEl.style.height = "";
+    else promptEl.style.height = `${Math.round(Math.min(maxHeight(), Math.max(MIN, px)))}px`;
+    clearTimeout(saveHeight);
+    saveHeight = window.setTimeout(() => {
+      try {
+        if (px === null) localStorage.removeItem("promptHeight");
+        else localStorage.setItem("promptHeight", String(promptEl.getBoundingClientRect().height || px));
+      } catch {
+        /* storage blocked: the height just will not persist */
+      }
+    }, 300);
+  };
+
+  const onMove = (e: PointerEvent) => setHeight(startH + (startY - e.clientY));
+  const onUp = () => {
+    grip.classList.remove("dragging");
+    document.body.classList.remove("resizing-rows");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+  };
+
+  grip.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    startY = e.clientY;
+    startH = promptEl.getBoundingClientRect().height;
+    grip.classList.add("dragging");
+    document.body.classList.add("resizing-rows");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+  grip.addEventListener("dblclick", () => setHeight(null));
+
+  try {
+    const saved = Number(localStorage.getItem("promptHeight"));
+    // Applied as-is: the panel may not be laid out yet, so clamping waits for the next drag.
+    if (saved >= MIN) promptEl.style.height = `${saved}px`;
+  } catch {
+    /* fall back to three lines */
+  }
+}
+
 // ── the splitter ──────────────────────────────────────────────────────────────
 
 const ASIDE_DEFAULT = 380;

@@ -621,7 +621,18 @@
 
   /* Pinned to the foot of the panel: never shrinks, never scrolls away. */
   .hint.overbudget { color: var(--flag); }
-  .composer { flex: none; border-top: 1px solid var(--edge); padding: 10px 16px 16px; }
+  .composer { flex: none; border-top: 1px solid var(--edge); padding: 10px 16px 16px; position: relative; }
+  /* The message box's top edge: drag up for a taller box. A wide, invisible
+     strip with a small pill drawn in the middle, so it is easy to find. */
+  .grip { position: absolute; left: 0; right: 0; top: -5px; height: 10px; cursor: row-resize; z-index: 2; }
+  .grip::after {
+    content: ""; position: absolute; left: 50%; top: 3px; width: 36px; height: 4px; margin-left: -18px;
+    border-radius: 2px; background: var(--edge); opacity: .7;
+  }
+  .grip:hover::after, .grip.dragging::after { background: var(--accent); opacity: 1; }
+  body.resizing-rows { cursor: row-resize; user-select: none; }
+  /* A remembered height can never push the conversation off a smaller window. */
+  #prompt { max-height: 60vh; }
   .composer .btns { margin: 8px 0 0; }
 
   .confirm {
@@ -696,6 +707,7 @@
   <aside>
     <div class="pane" id="pane"></div>
     <div class="composer hidden" id="composer">
+      <div class="grip" id="prompt-grip" title="Drag to make the message box taller · double-click to reset"></div>
       <textarea id="prompt" rows="3" placeholder="Talk to the governor…  (Enter sends, Shift+Enter for a new line)"></textarea>
       <div class="btns">
         <button class="primary" id="send">Send</button>
