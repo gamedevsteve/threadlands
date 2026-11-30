@@ -90,6 +90,7 @@ const governorBoard = new GovernorBoard(
   () => board.save(),
   (id) => settlements.get(id),
   (s, b, note) => warden.report(s, b, note),
+  (s, p) => warden.propose(s, p),
 );
 
 const sup = new Supervisor(

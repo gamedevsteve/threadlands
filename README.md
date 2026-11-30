@@ -268,8 +268,12 @@ knows to ask you rather than wonder whether it mistyped. It never learns what
 is in the ledgers that are yours alone, or which other settlement a bounty
 belongs to.
 
-No governor can post, edit, move, assign or close a bounty. The one thing it
-can say is **`report_fixed`**, and that goes to the warden, not to the board.
+No governor can post, edit, move, assign or close a bounty. It can say two
+things, and both go to the warden, not to the board: **`report_fixed`**, and
+**`propose_bounty`**. Tell a governor "send the warden a bounty for this" and the
+warden files it in a ledger and posts it, with a comment saying who proposed it.
+If the governor was asked to take it on itself, the warden asks to assign it,
+which raises a flag on the board for you.
 
 ### Closing a bounty
 

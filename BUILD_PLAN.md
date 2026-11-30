@@ -595,6 +595,15 @@ that post takes `asks_question`, which raises a flag on the letter so you can se
 an answer is wanted — it asks nobody anything by itself, and the governor stops
 and waits for you in its own chat.
 
+**Letters stay out of the repo (2026-11-30).** A letter is copied into
+`rookery.json` when it is sent, so the file a governor drafted it in is not part
+of the work, and was getting committed with it. Governors now draft letters in
+`.threadlands/letters/` inside their folder. At every spawn the rookery tools add
+`.threadlands/` to the repo's `.git/info/exclude`, which is local to this machine
+and is not itself a change in the repo, so a draft can't be committed. If
+`send_plan` is given a file anywhere else, the reply tells the governor not to
+commit it unless you asked for it in the repo.
+
 **Storage**: `rookery.json` beside `board.json`, written atomically, apart from
 the realm for the same reason as the board.
 
@@ -702,12 +711,20 @@ starting or resuming a settlement should have to know it exists.
 same pattern as the warden's, one server per settlement rather than one for the
 realm: `GovernorBoard.extrasFor(s)` builds an in-process MCP server bound to
 that settlement's id, and the Supervisor hands it to the `Governor` as
-`extras.options` — `mcpServers` and an `allowedTools` naming all four, since
+`extras.options` — `mcpServers` and an `allowedTools` naming all five, since
 reading the board asks nobody. That merge happens last, so nothing the Keep
 sets for every settlement (`disallowedTools`, the budget, `resume`) can be lost
-to it. The tools are `list_ledgers`, `list_bounties`, `read_bounty` and
-`report_fixed`, and there are no others: a governor cannot post, edit, move,
-assign or close. What it may see is `Ledger.grants` plus anything assigned to
+to it. The tools are `list_ledgers`, `list_bounties`, `read_bounty`,
+`report_fixed` and `propose_bounty`, and there are no others: a governor cannot
+post, edit, move, assign or close.
+
+**Proposing a bounty** (2026-11-20). When the settler tells a governor to "send the
+warden a bounty", `propose_bounty` hands a title, notes, an optional ledger and an
+optional "assign to me" to the warden, marked as coming from the settlement. The
+warden posts it without asking (the settler already agreed, through the governor),
+checks for a near-duplicate first, comments who proposed it, and calls
+`assign_bounty` if asked, which raises the usual flag. It asks in chat instead only
+for a duplicate or when no ledger fits. `spike/propose.ts` proves it end to end. What it may see is `Ledger.grants` plus anything assigned to
 it — assigning is its own grant and survives a move — and anything else is
 refused by name without leaking its title.
 
@@ -1314,6 +1331,10 @@ In the order that makes the next thing possible.
    backup before each save is a small change and the kind of thing you want *before* you need
    it.
 6. **Grants and routes in the UI**, once walls exist underneath them.
+
+Running the realm on an always-on Mac mini, with Mac, iPhone and iPad clients, has its own
+plan: [`REMOTE_PLAN.md`](REMOTE_PLAN.md). It is still one person's realm, so "Anything
+multiplayer" in §12 stays cut.
 
 Assets **in and prepped, wired to nothing**: `library`, `post-office`, `bounty-board`,
 `flag-pole`, and `flag-0.png` … `flag-7.png`. All mirrored on the way through, because the

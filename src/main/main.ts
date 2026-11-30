@@ -251,7 +251,8 @@ app.whenReady().then(() => {
 
   /**
    * A governor's window onto the board. Read-only, apart from reporting a
-   * bounty fixed — and that goes to the warden, which raises the close flag.
+   * bounty fixed and proposing one — both go to the warden, which raises the
+   * close flag or posts the bounty.
    * Nothing a settlement does here closes anything or reaches anyone else.
    */
   const governorBoard = new GovernorBoard(
@@ -259,6 +260,7 @@ app.whenReady().then(() => {
     () => pushBoard(),
     (id) => store.settlements.get(id),
     (s, b, note) => warden.report(s, b, note),
+    (s, p) => warden.propose(s, p),
   );
 
   /**

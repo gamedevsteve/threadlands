@@ -18,7 +18,10 @@
  * Nothing here ever messages a settlement or starts work. Assigning records who
  * a bounty is for; telling the governor is still yours to do.
  *
- * Work arrives the other way, though: a governor can report a bounty fixed, and
+ * A governor can also propose a bounty, when the settler asks it to. That wakes
+ * the warden with the proposal, and the warden posts it like any agreed item.
+ *
+ * Work arrives the other way, too: a governor can report a bounty fixed, and
  * that report wakes the warden with it rather than touching the board. It
  * checks the work in git and raises its close flag with what it found. The
  * answer is yours, and it has three parts rather than two — close it, send it
@@ -32,6 +35,7 @@ import { gitReport } from "./board.js";
 import type { BoardStore } from "./board.js";
 import type { Bounty, ChatEntry, FlagChoice, Ledger, Settlement, Warden as WardenRecord } from "../shared/types.js";
 import { bountyRef } from "../shared/types.js";
+import type { BountyProposal } from "./boardtools.js";
 
 /** An MCP text answer, and the same shaped like a refusal. */
 const said = (text: string) => ({ content: [{ type: "text" as const, text }] });
@@ -141,6 +145,16 @@ How to work:
   back, comment on the bounty with what is still missing and tell them to pass
   it on: you cannot reach the governor, and neither the report nor your answer
   ever does.
+- **A bounty proposed by a settlement.** When the user asks a governor to put
+  something on the board, it sends you the bounty. It arrives as a message
+  marked as one. The user has already agreed to it, so post it without asking:
+  read the board for a near-duplicate first, file it in the ledger the governor
+  suggested if it exists, otherwise the ledger that fits best, and keep the
+  governor's title and notes (tidy them, don't drop details). Then comment on it
+  that it was proposed by that settlement. If it asked to be assigned to itself,
+  call assign_bounty for that settlement; that raises a flag. Ask the user in
+  chat instead of posting only when it duplicates an open bounty or no ledger
+  plausibly fits. End with one line: the id, title and ledger.
 
 How to talk: like a careful clerk who knows the board by heart. Short answers,
 markdown, no preamble. Name bounties by id and title — "B-12 Fix login
@@ -499,6 +513,36 @@ export class Warden {
     this.deliver(prompt, {
       role: "system",
       text: `${s.name} reported ${bountyRef(b)} ${b.title} fixed.`,
+      at: Date.now(),
+    });
+  }
+
+  /**
+   * A governor sends a bounty to post, because the settler asked it to.
+   *
+   * Marked as coming from the settlement, like a report, so the warden never
+   * mistakes it for the settler speaking. The warden posts it; the governor is
+   * only told it was sent.
+   */
+  propose(s: Settlement, p: BountyProposal): void {
+    const prompt = [
+      `[a bounty proposed by the settlement ${s.name} — not from the settler]`,
+      "",
+      `The settler asked ${s.name} to put this on the board.`,
+      "",
+      `title: ${p.title}`,
+      `ledger it suggests: ${p.ledger ?? "(none; pick the best fit)"}`,
+      `assign to ${s.name}: ${p.assignToMe ? "yes, it asked to be assigned" : "no"}`,
+      "notes:",
+      p.notes || "(none)",
+      "",
+      "Post it as the instructions for proposed bounties say: check for a near-duplicate, file it,",
+      `comment that ${s.name} proposed it${p.assignToMe ? `, then assign_bounty to ${s.name}` : ""}.`,
+      "Say nothing to the settlement: you have no way to.",
+    ].join("\n");
+    this.deliver(prompt, {
+      role: "system",
+      text: `${s.name} sent a bounty to post: ${p.title}`,
       at: Date.now(),
     });
   }

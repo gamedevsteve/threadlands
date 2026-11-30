@@ -2,13 +2,14 @@
  * Threadlands — the bounty board, as a governor sees it.
  *
  * A settlement's own window onto the board: the ledgers it has been granted,
- * the bounties in them, and one thing it can say — `report_fixed`, which goes
- * to the warden rather than to the board.
+ * the bounties in them, and two things it can say, both to the warden rather
+ * than to the board: `report_fixed`, and `propose_bounty`.
  *
  * Everything else here is read-only. No governor can create, edit, move,
  * assign or close a bounty, and nothing here can reach another settlement. A
  * bounty is closed the way it always was: the warden checks the work and the
- * settler answers a flag on the board.
+ * settler answers a flag on the board. A proposed bounty is posted by the
+ * warden, not the governor, and only when the settler asked for it.
  *
  * What a settlement may read is the ledger's grant — plus anything assigned to
  * it, because assigning is its own explicit grant and survives a move to a
@@ -28,21 +29,34 @@ import type { BoardStore } from "./board.js";
 import type { Bounty, Ledger, Settlement } from "../shared/types.js";
 import { bountyRef } from "../shared/types.js";
 
+/** A bounty a governor asks the warden to post. */
+export interface BountyProposal {
+  title: string;
+  notes: string;
+  /** The ledger the governor suggests, by name. The warden has the last word. */
+  ledger: string | null;
+  /** Ask for it to be assigned to the proposing settlement — a flag for the settler. */
+  assignToMe: boolean;
+}
+
 const said = (text: string) => ({ content: [{ type: "text" as const, text }] });
 const refused = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
 
-/** Every tool a governor gets. All read-only but the last. */
-const TOOL_NAMES = ["list_ledgers", "list_bounties", "read_bounty", "report_fixed"] as const;
+/** Every tool a governor gets. All read-only but the last two, which go to the warden. */
+const TOOL_NAMES = ["list_ledgers", "list_bounties", "read_bounty", "report_fixed", "propose_bounty"] as const;
 
 const qualified = (name: string) => `mcp__board__${name}`;
 
 const INSTRUCTIONS =
   "The realm's bounty board. The settler keeps a to-do list here, and some of its ledgers " +
   "are granted to this settlement to read. Use it when the settler names a bounty by its id " +
-  '("B-12"), or asks what is on the board for you. These tools read the board and nothing ' +
-  "else: you cannot post, edit, move, assign or close a bounty. When you have finished what " +
-  "a bounty asked for, report_fixed tells the board's warden, which checks your work and asks " +
-  "the settler whether to close it. Nothing here reaches another settlement.";
+  '("B-12"), or asks what is on the board for you. You cannot post, edit, move, assign or ' +
+  "close a bounty yourself, but you can send two things to the board's warden, which keeps " +
+  "the board. When the settler asks you to put something on the board (\"send the warden a " +
+  "bounty\", \"add that to the board\"), propose_bounty hands it to the warden, which posts " +
+  "it. When you have finished what a bounty asked for, report_fixed tells the warden, which " +
+  "checks your work and asks the settler whether to close it. Nothing here reaches another " +
+  "settlement.";
 
 /**
  * The board tools, bound to one settlement.
@@ -59,6 +73,8 @@ export class GovernorBoard {
     private readonly look: (id: string) => Settlement | undefined,
     /** Hand a report to the warden. Nothing goes straight to the board. */
     private readonly toWarden: (s: Settlement, b: Bounty, note: string) => void,
+    /** Hand a proposed bounty to the warden, which posts it. */
+    private readonly proposeToWarden: (s: Settlement, p: BountyProposal) => void,
   ) {}
 
   /** What a settlement is given beyond the realm's defaults: just the board. */
@@ -280,6 +296,41 @@ export class GovernorBoard {
             );
           },
         ),
+
+        t(
+          "propose_bounty",
+          "Send the board's warden a bounty to post. Use it when the settler asks you to put something on the board — \"send the warden a bounty\", \"add that to the board\", \"make a bounty for this\" — not on your own initiative. The warden files it in a ledger and posts it; if anything is unclear it asks the settler instead. You will not be told the bounty's id.",
+          {
+            title: z.string().describe("One line: what needs doing."),
+            notes: z
+              .string()
+              .describe("What it is, where to look (files, URLs, errors), and how to know it is done. Write it for whoever picks it up cold."),
+            ledger: z
+              .string()
+              .optional()
+              .describe("A ledger to file it in, by name, if the settler named one. Omit and the warden picks."),
+            assign_to_me: z
+              .boolean()
+              .optional()
+              .describe("True if the settler wants this settlement to do it. Assigning raises a flag for the settler."),
+          },
+          async ({ title, notes, ledger, assign_to_me }) => {
+            const s = this.settlement(id);
+            const t1 = title.trim();
+            if (!t1) throw new Error("Give the bounty a title: one line saying what needs doing.");
+            this.proposeToWarden(s, {
+              title: t1,
+              notes: notes.trim(),
+              ledger: ledger?.trim() || null,
+              assignToMe: !!assign_to_me,
+            });
+            return (
+              `Sent to the warden: "${t1}". It will file it in a ledger and post it, or ask the settler if ` +
+              `anything is unclear${assign_to_me ? "; assigning it to you raises a flag for the settler" : ""}. ` +
+              `Nothing is on the board until the warden posts it, and nothing has been sent to anyone else.`
+            );
+          },
+        ),
       ],
     });
   }
@@ -299,6 +350,7 @@ export function describe(toolName: string, input: unknown): string {
     case "list_bounties": return `read the board's bounties${typeof i.ledger === "string" ? ` in ${i.ledger}` : ""}`;
     case "read_bounty": return `read ${ref} on the board`;
     case "report_fixed": return `report ${ref} fixed to the warden`;
+    case "propose_bounty": return `send the warden a bounty: "${String(i.title ?? "")}"`;
     default: return `use ${toolName}`;
   }
 }
