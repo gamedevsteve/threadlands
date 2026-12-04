@@ -634,6 +634,15 @@
   /* A remembered height can never push the conversation off a smaller window. */
   #prompt { max-height: 60vh; }
   .composer .btns { margin: 8px 0 0; }
+  /* Floats over the foot of the conversation whenever you have scrolled up. */
+  .tobottom {
+    position: absolute; right: 18px; bottom: calc(100% + 10px); z-index: 3;
+    width: 34px; height: 34px; padding: 0; border-radius: 17px;
+    font-size: 18px; line-height: 32px; text-align: center; cursor: pointer;
+    background: var(--accent); color: #fff; border: 1px solid #0003;
+    box-shadow: 0 2px 8px #0005;
+  }
+  .tobottom.hidden { display: none; }
   /* Images waiting to go with the next message. */
   .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
   .attachments .att { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden;
@@ -715,6 +724,7 @@
   <aside>
     <div class="pane" id="pane"></div>
     <div class="composer hidden" id="composer">
+      <button class="tobottom hidden" id="tobottom" title="Jump to the newest message" aria-label="Jump to the newest message">↓</button>
       <div class="grip" id="prompt-grip" title="Drag to make the message box taller · double-click to reset"></div>
       <div class="attachments hidden" id="attachments"></div>
       <textarea id="prompt" rows="3" placeholder="Talk to the governor…  (Enter sends, Shift+Enter for a new line)"></textarea>

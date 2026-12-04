@@ -3121,6 +3121,31 @@ async function refreshBudgets(): Promise<void> {
 
 // ── composer ──────────────────────────────────────────────────────────────────
 
+// ── jump to the newest message ────────────────────────────────────────────────
+//
+// The pane is rebuilt on every update, so the chat element comes and goes: find
+// it fresh each time, watch scrolls on the pane in the capture phase (scroll
+// does not bubble), and re-check whenever the pane's contents change.
+
+const toBottomBtn = document.getElementById("tobottom")!;
+const chatScroller = (): HTMLElement | null =>
+  pane.querySelector<HTMLElement>("#chat.chatscroll") ??
+  (pane.querySelector("#chat") ? pane : null);
+
+function updateToBottom(): void {
+  const el = chatScroller();
+  const away = !!el && el.scrollHeight - el.scrollTop - el.clientHeight > 150;
+  toBottomBtn.classList.toggle("hidden", !away);
+}
+
+toBottomBtn.addEventListener("click", () => {
+  const el = chatScroller();
+  if (el) el.scrollTop = el.scrollHeight;
+});
+pane.addEventListener("scroll", updateToBottom, { capture: true, passive: true });
+new MutationObserver(() => requestAnimationFrame(updateToBottom)).observe(pane, { childList: true, subtree: true });
+window.addEventListener("resize", updateToBottom);
+
 // ── images in the chat ──────────────────────────────────────────────────────
 //
 // Dropped or pasted screenshots wait here as thumbnails, and go with the next
