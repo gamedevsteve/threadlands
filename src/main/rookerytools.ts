@@ -64,7 +64,7 @@ const DRAFTS = ".threadlands/letters";
  * Runs at spawn, so it must never throw: a folder that is not a repo, a git that
  * is missing or slow, a read-only file — all just mean nothing is written.
  */
-function ignoreDrafts(cwd: string): void {
+export function ignoreDrafts(cwd: string): void {
   try {
     const out = execFileSync("git", ["-C", cwd, "rev-parse", "--git-path", "info/exclude"], {
       encoding: "utf8",

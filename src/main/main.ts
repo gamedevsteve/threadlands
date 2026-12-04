@@ -16,6 +16,7 @@ import { Supervisor, mergeExtras } from "./supervisor.js";
 import { Warden } from "./warden.js";
 import { GovernorBoard } from "./boardtools.js";
 import { GovernorRookery } from "./rookerytools.js";
+import { saveAttachment } from "./attachments.js";
 import { probeAccount } from "./usage.js";
 import { listModels } from "./models.js";
 import { artFor } from "../shared/types.js";
@@ -530,6 +531,12 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle("send", (_e, id: string, text: string) => sup.send(id, text));
+  // An image dropped or pasted into a chat: saved in the settlement's folder, path returned.
+  ipcMain.handle("attachImage", (_e, id: string, name: string, type: string, bytes: Uint8Array) => {
+    const s = store.settlements.get(id);
+    if (!s) throw new Error("That settlement is gone.");
+    return saveAttachment(s.cwd, name, type, bytes);
+  });
   ipcMain.handle("answerFlag", (_e, id: string, answer: boolean | string) => sup.answerFlag(id, answer));
   ipcMain.handle("interrupt", (_e, id: string) => sup.interrupt(id));
 

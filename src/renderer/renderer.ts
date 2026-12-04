@@ -31,6 +31,7 @@ type Keep = {
   raze(id: string): Promise<void>;
   move(id: string, hex: { q: number; r: number }): Promise<void>;
   send(id: string, text: string): Promise<void>;
+  attachImage(id: string, name: string, type: string, bytes: Uint8Array): Promise<string>;
   answerFlag(id: string, answer: boolean | string): Promise<void>;
   interrupt(id: string): Promise<void>;
   openTerminal(id: string): Promise<void>;
@@ -3120,11 +3121,93 @@ async function refreshBudgets(): Promise<void> {
 
 // ── composer ──────────────────────────────────────────────────────────────────
 
+// ── images in the chat ──────────────────────────────────────────────────────
+//
+// Dropped or pasted screenshots wait here as thumbnails, and go with the next
+// message: each is saved in the settlement's folder (.threadlands/attachments,
+// which git ignores) and the message names its path, so the governor can open
+// it with its Read tool. Only for settlements: the warden has no Read tool.
+
+interface Pending { file: File; url: string }
+let pending: Pending[] = [];
+let pendingFor: string | null = null;
+const attachmentsEl = document.getElementById("attachments")!;
+
+function drawAttachments(): void {
+  attachmentsEl.replaceChildren(
+    ...pending.map((p, i) => {
+      const d = document.createElement("div");
+      d.className = "att";
+      d.title = p.file.name || "image";
+      const img = document.createElement("img");
+      img.src = p.url;
+      const x = document.createElement("button");
+      x.textContent = "×";
+      x.title = "Remove";
+      x.addEventListener("click", () => {
+        URL.revokeObjectURL(p.url);
+        pending.splice(i, 1);
+        drawAttachments();
+      });
+      d.append(img, x);
+      return d;
+    }),
+  );
+  attachmentsEl.classList.toggle("hidden", pending.length === 0);
+}
+
+function clearAttachments(): void {
+  for (const p of pending) URL.revokeObjectURL(p.url);
+  pending = [];
+  pendingFor = null;
+  drawAttachments();
+}
+
+function addImages(files: Iterable<File>): void {
+  const images = [...files].filter((f) => f.type.startsWith("image/"));
+  if (!images.length) return void toast("Only images can be attached");
+  if (boardOpen) return void toast("The warden can't see images. Open a settlement to send one.");
+  if (!selected) return;
+  if (pendingFor !== selected) clearAttachments();
+  pendingFor = selected;
+  for (const file of images) pending.push({ file, url: URL.createObjectURL(file) });
+  drawAttachments();
+  promptEl.focus();
+}
+
+// Anywhere a file lands outside the chat box, do nothing: Electron would
+// otherwise navigate the whole window to the file.
+for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => e.preventDefault());
+
+const composerEl = document.getElementById("composer")!;
+composerEl.addEventListener("dragover", (e) => {
+  if (!e.dataTransfer?.types.includes("Files")) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  composerEl.classList.add("dropping");
+});
+composerEl.addEventListener("dragleave", (e) => {
+  if (!composerEl.contains(e.relatedTarget as Node | null)) composerEl.classList.remove("dropping");
+});
+composerEl.addEventListener("drop", (e) => {
+  e.preventDefault();
+  composerEl.classList.remove("dropping");
+  if (e.dataTransfer?.files.length) addImages(e.dataTransfer.files);
+});
+promptEl.addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return; // plain text pastes as usual
+  e.preventDefault();
+  addImages(files);
+});
+
 async function sendPrompt(): Promise<void> {
-  const text = promptEl.value.trim();
-  if (!text) return;
+  let text = promptEl.value.trim();
+  if (!text && !pending.length) return;
   // Whoever the panel is open on. The board's own Claude is the warden.
   if (boardOpen) {
+    if (pending.length) return void toast("The warden can't see images. Remove them to send.");
+    if (!text) return;
     promptEl.value = "";
     try {
       await keep.wardenSend(text);
@@ -3135,6 +3218,21 @@ async function sendPrompt(): Promise<void> {
   }
   const s = selected ? byId.get(selected) : null;
   if (!s) return;
+  if (pending.length && pendingFor !== s.id) clearAttachments(); // dropped on another settlement
+  if (pending.length) {
+    try {
+      const paths: string[] = [];
+      for (const p of pending) {
+        paths.push(await keep.attachImage(s.id, p.file.name, p.file.type, new Uint8Array(await p.file.arrayBuffer())));
+      }
+      const lines = paths.map((p) => `[Image attached: ${p} — open it with the Read tool to see it]`);
+      text = [text || "Take a look at this.", "", ...lines].join("\n");
+      clearAttachments();
+    } catch (e) {
+      return void toast(String((e as Error)?.message ?? e));
+    }
+  }
+  if (!text) return;
   promptEl.value = "";
   try {
     await keep.send(s.id, text);

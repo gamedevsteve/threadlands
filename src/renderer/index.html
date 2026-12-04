@@ -634,6 +634,14 @@
   /* A remembered height can never push the conversation off a smaller window. */
   #prompt { max-height: 60vh; }
   .composer .btns { margin: 8px 0 0; }
+  /* Images waiting to go with the next message. */
+  .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
+  .attachments .att { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden;
+    border: 1px solid var(--edge); background: #0004; }
+  .attachments .att img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .attachments .att button { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
+    border-radius: 9px; line-height: 16px; font-size: 12px; background: #000a; color: #fff; border: none; cursor: pointer; }
+  .composer.dropping { outline: 2px dashed var(--accent); outline-offset: -6px; }
 
   .confirm {
     border: 1px solid var(--flag); background: #2a1a16;
@@ -708,6 +716,7 @@
     <div class="pane" id="pane"></div>
     <div class="composer hidden" id="composer">
       <div class="grip" id="prompt-grip" title="Drag to make the message box taller · double-click to reset"></div>
+      <div class="attachments hidden" id="attachments"></div>
       <textarea id="prompt" rows="3" placeholder="Talk to the governor…  (Enter sends, Shift+Enter for a new line)"></textarea>
       <div class="btns">
         <button class="primary" id="send">Send</button>
