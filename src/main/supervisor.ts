@@ -11,6 +11,9 @@
  *      not just the tool call, so it degrades to a deny.
  *   3. Never `await` iterator teardown on a session whose input stream is parked
  *      on a promise that never settles. It hangs forever. Fire and forget.
+ *   4. Permission requests arrive in parallel. A governor that calls three
+ *      tools at once gets three `canUseTool` calls before you answer any of
+ *      them, so they queue; a single slot would strand the ones it replaced.
  */
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -398,8 +401,20 @@ export function mergeExtras(...all: GovernorExtras[]): GovernorExtras {
 export class Governor<S extends Session = Session> {
   private q: Query | null = null;
   private input = createInputStream();
-  private pending: ((r: PermissionResult) => void) | null = null;
+  /**
+   * Flags waiting to be answered, oldest first. The head is the one on the
+   * map; the rest are held until their turn comes. Trap 4: tool calls come in
+   * batches, and every one of them is parked on a promise that only an answer
+   * settles, so none of them may be dropped.
+   */
+  private flags: { flag: PendingFlag; resolve: (r: PermissionResult) => void }[] = [];
   private stopped = false;
+  /**
+   * What has been said but not yet heard: pushed into a session that has not
+   * proved itself alive. A refused resume says nothing at all before it dies,
+   * so this is what gets said again in the session that replaces it.
+   */
+  private unanswered: string[] = [];
   /**
    * The last total the SDK reported. Its total_cost_usd covers the whole
    * conversation, resumes included, so a resumed session starts from what was
@@ -428,12 +443,14 @@ export class Governor<S extends Session = Session> {
   }
 
   push(text: string): void {
+    this.unanswered.push(text);
     this.input.push(text);
   }
 
   /** The flag mechanic: only fires when permission falls through to a prompt. */
   private canUseTool: CanUseTool = async (toolName, input) => {
     try {
+      if (this.stopped) return { behavior: "deny", message: "The settlement went dormant." };
       const choices = this.extras.choicesFor?.(toolName, input);
       const flag: PendingFlag = {
         id: randomUUID(),
@@ -443,50 +460,64 @@ export class Governor<S extends Session = Session> {
         raisedAt: Date.now(),
         ...(choices?.length ? { choices } : {}),
       };
-      this.s.flag = flag;
-      this.s.state = "needs_you";
-      this.emit(this.s);
-
-      const answer = await new Promise<PermissionResult>((resolve) => {
-        this.pending = resolve;
+      // Joins the back of the queue; `showFlag` puts it on the map when the
+      // ones before it have been answered.
+      return await new Promise<PermissionResult>((resolve) => {
+        this.flags.push({ flag, resolve });
+        this.showFlag();
       });
-
-      this.s.flag = null;
-      this.s.state = "working";
-      this.emit(this.s);
-      return answer;
     } catch (e) {
       // Trap 2: throwing here kills the session. Always degrade to a deny.
       return { behavior: "deny", message: `Threadlands could not raise the flag: ${String(e)}` };
     }
   };
 
+  /** Put the oldest unanswered flag on the map, or take the flag down. */
+  private showFlag(): void {
+    const head = this.flags[0];
+    this.s.flag = head?.flag ?? null;
+    if (head) this.s.state = "needs_you";
+    else if (this.s.state === "needs_you") this.s.state = "working";
+    this.emit(this.s);
+  }
+
+  /** Every parked call gets an answer, or the session never moves again. */
+  private declineAll(message: string): void {
+    const waiting = this.flags;
+    this.flags = [];
+    for (const { resolve } of waiting) resolve({ behavior: "deny", message });
+  }
+
   /**
    * Answer the raised flag: true or false, or the value of one of its choices.
+   *
+   * This answers the one on the map — the head of the queue — and then shows
+   * the next, so a batch of tool calls is answered one at a time.
    *
    * A value the flag never offered is not an answer, so it degrades to a
    * decline — anything else would leave the session parked on a promise that
    * never settles.
    */
   answerFlag(answer: boolean | string): void {
-    const resolve = this.pending;
-    if (!resolve) return;
-    this.pending = null;
-    const flag = this.s.flag;
-    const chosen = typeof answer === "string" ? flag?.choices?.find((c) => c.value === answer) : undefined;
+    const head = this.flags.shift();
+    if (!head) return;
+    const { flag, resolve } = head;
+    const chosen = typeof answer === "string" ? flag.choices?.find((c) => c.value === answer) : undefined;
     const allow = chosen ? chosen.allow : answer === true;
     this.s.chat.push({
       role: "system",
       text: chosen
-        ? `you chose "${chosen.label}": ${flag?.summary ?? "it"}`
-        : `you ${allow ? "allowed" : "declined"}: ${flag?.summary ?? "it"}`,
+        ? `you chose "${chosen.label}": ${flag.summary}`
+        : `you ${allow ? "allowed" : "declined"}: ${flag.summary}`,
       at: Date.now(),
     });
     resolve(
       allow
-        ? { behavior: "allow", updatedInput: (flag?.input ?? {}) as Record<string, unknown> }
+        ? { behavior: "allow", updatedInput: (flag.input ?? {}) as Record<string, unknown> }
         : { behavior: "deny", message: chosen?.reply ?? "The settler declined this." },
     );
+    // The next one in the batch, or back to working with the flag down.
+    this.showFlag();
   }
 
   start(): void {
@@ -528,17 +559,60 @@ export class Governor<S extends Session = Session> {
       }
     } catch (e) {
       if (this.stopped) return;
+      const message = String((e as Error)?.message ?? e);
+      if (this.restartFresh(message)) return;
       this.s.state = "error";
-      this.s.error = String((e as Error)?.message ?? e);
+      this.s.error = message;
       this.s.chat.push({ role: "system", text: `the governor died: ${this.s.error}`, at: Date.now() });
       this.emit(this.s);
     }
+  }
+
+  /**
+   * Claude Code keeps conversations on disk for a while and then deletes them.
+   * When the one we resume from is gone the session refuses to start at all,
+   * which used to leave the settlement dead in the water for good.
+   *
+   * So: drop the lost id, say so in the chat, and say the same thing again in
+   * a conversation that starts today. The transcript on screen is ours and
+   * survives; the governor just can't remember any of it. A second pass can't
+   * loop, because by then there is no id left to resume from.
+   */
+  private restartFresh(message: string): boolean {
+    if (!this.s.sessionId) return false;
+    if (!/no conversation found/i.test(message)) return false;
+
+    const again = this.unanswered;
+    this.unanswered = [];
+    this.declineAll("The old conversation was gone.");
+    this.q = null;
+    this.input.close();
+    this.input = createInputStream();
+    this.s.sessionId = null;
+    this.s.flag = null;
+    // A new conversation's total starts at zero, and so must what we measure
+    // its spend against — otherwise the first turn would look free.
+    this.lastTotal = 0;
+    this.s.chat.push({
+      role: "system",
+      text: "The old conversation was gone, so this is a fresh one. Earlier messages here are history only.",
+      at: Date.now(),
+    });
+    this.s.state = again.length ? "working" : "idle";
+    this.s.error = null;
+    this.emit(this.s);
+
+    this.start();
+    for (const text of again) this.push(text);
+    return true;
   }
 
   private ingest(msg: SDKMessage): void {
     const s = this.s;
     switch (msg.type) {
       case "assistant": {
+        // It is talking, so it heard us: nothing is waiting to be said again.
+        this.unanswered = [];
         const text = textOf(msg.message?.content);
         if (text) s.chat.push({ role: "governor", text, at: Date.now() });
         const calls = Array.isArray(msg.message?.content)
@@ -569,14 +643,18 @@ export class Governor<S extends Session = Session> {
         if (msg.subtype !== "success" && msg.subtype !== "error_max_budget_usd") {
           s.chat.push({ role: "system", text: `turn ended: ${msg.subtype}`, at: Date.now() });
         }
-        s.state = s.flag ? "needs_you" : "idle";
+        s.state = this.flags.length ? "needs_you" : "idle";
         s.lastActiveAt = Date.now();
         this.emit(s);
         this.onTurnEnd(msg.subtype);
         break;
       }
       case "system":
-        if (msg.subtype === "init" && !s.sessionId) s.sessionId = msg.session_id;
+        if (msg.subtype === "init") {
+          // The session started, so whatever is in its stream has arrived.
+          this.unanswered = [];
+          if (!s.sessionId) s.sessionId = msg.session_id;
+        }
         break;
       default:
         break;
@@ -614,8 +692,7 @@ export class Governor<S extends Session = Session> {
 
   stop(): void {
     this.stopped = true;
-    this.pending?.({ behavior: "deny", message: "The settlement went dormant." });
-    this.pending = null;
+    this.declineAll("The settlement went dormant.");
     this.input.close();
     // Trap 3: never await this.
     try {
