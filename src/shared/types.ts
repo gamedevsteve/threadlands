@@ -12,6 +12,34 @@ export type Hex = { q: number; r: number };
 export type SettlementKind = "camp" | "city";
 
 /**
+ * The shape of the realm's ground, shared because both sides place things on
+ * it: the map draws it, and the Keep has to find a free hex for a colony
+ * without drawing anything.
+ */
+/** Rings of hexes drawn around the cottage. Nothing is founded outside this. */
+export const MAP_RADIUS = 14;
+/** The bounty board: due west of the cottage, level with it, six columns out. */
+export const BOUNTY_OFFSET: Hex = { q: -6, r: 3 };
+/** The rookery: up and to the right of the cottage. */
+export const ROOKERY_OFFSET: Hex = { q: 2, r: -4 };
+
+/** The six neighbours of a flat-top axial hex. See hex.ts for the rest of the math. */
+export const HEX_DIRECTIONS: Hex[] = [
+  { q: 1, r: 0 }, { q: 1, r: -1 }, { q: 0, r: -1 },
+  { q: -1, r: 0 }, { q: -1, r: 1 }, { q: 0, r: 1 },
+];
+
+export const hexKey = (h: Hex): string => `${h.q},${h.r}`;
+export const hexPlus = (a: Hex, b: Hex): Hex => ({ q: a.q + b.q, r: a.r + b.r });
+
+/** Rings between two hexes, flat-top axial. */
+export function hexAway(a: Hex, b: Hex): number {
+  const dq = a.q - b.q;
+  const dr = a.r - b.r;
+  return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr));
+}
+
+/**
  * The house a settlement is built in.
  *
  * The kind decides how a settlement behaves — how long it survives idle, how
@@ -143,8 +171,15 @@ export type Settlement = Session & {
   permissionMode: PermissionModeValue | null;
   foundedAt: number;
   /**
-   * The settlement that founded this one as a colony, if any. The map draws a
-   * road between them. Optional: settlements founded before colonies lack it.
+   * The settlement that founded this one as a colony, if any.
+   *
+   * Two things follow from it. The map draws a road between the two, and the
+   * colony's session is walled: it may read its founder's folder and may never
+   * write there, by file tool or by shell. See `wallAgainst` in colonytools.
+   *
+   * Optional: settlements founded before colonies lack it, which reads as
+   * "not a colony", so there is nothing to migrate. Razing the founder sets it
+   * back to null rather than taking the colony with it.
    */
   colonyOf?: string | null;
 };
@@ -237,7 +272,7 @@ export type Realm = {
 /** Everything the renderer can ask the Keep to do. */
 export type Api = {
   getRealm(): Promise<Realm>;
-  found(input: { kind: SettlementKind; art: SettlementArt; name: string; folder: FolderChoice; hex: Hex; profileId: string }): Promise<Settlement>;
+  found(input: { kind: SettlementKind; art: SettlementArt; name: string; folder: FolderChoice; hex: Hex; profileId: string; colonyOf?: string | null }): Promise<Settlement>;
   raze(id: string): Promise<void>;
   move(id: string, hex: Hex): Promise<void>;
   send(id: string, text: string): Promise<void>;

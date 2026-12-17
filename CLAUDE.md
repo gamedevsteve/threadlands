@@ -12,7 +12,9 @@ task touches any of these:**
 
 - `src/main/supervisor.ts`, `src/main/realm.ts`, or session launch and IPC in
   `src/main/main.ts`, i.e. anything that could stop a settlement from starting or
-  resuming. Walls, grants and routes are in this group.
+  resuming. Walls, grants and routes are in this group, so `wallAgainst` in
+  `src/main/colonytools.ts` is too: it hands options straight to the session, and
+  a wrong one takes every colony down at spawn.
 - The shape of `realm.json`, or migrating it. A bad migration can lose the
   session ids that resume depends on.
 - Packaging and install (`package.json` build config, `build.mjs`,

@@ -3,7 +3,7 @@
  */
 import { BrowserWindow, Menu, Notification, ShareMenu, app, dialog, ipcMain, nativeImage, shell } from "electron";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,20 +16,23 @@ import { Supervisor, mergeExtras } from "./supervisor.js";
 import { Warden } from "./warden.js";
 import { GovernorBoard } from "./boardtools.js";
 import { GovernorRookery } from "./rookerytools.js";
+import { GovernorColonies, colonyBrief } from "./colonytools.js";
 import { saveAttachment } from "./attachments.js";
 import { probeAccount } from "./usage.js";
 import { listModels } from "./models.js";
-import { artFor } from "../shared/types.js";
+import { BOUNTY_OFFSET, HEX_DIRECTIONS, MAP_RADIUS, ROOKERY_OFFSET, artFor, hexAway, hexKey, hexPlus } from "../shared/types.js";
 import type {
   RookeryOp,
   BoardOp,
   AccountBudget,
+  Hex,
   Session,
   FolderChoice,
   ModelChoice,
   PermissionModeValue,
   RealmDefaults,
   Settlement,
+  SettlementArt,
   SettlementKind,
 } from "../shared/types.js";
 
@@ -271,6 +274,23 @@ app.whenReady().then(() => {
    */
   const governorRookery = new GovernorRookery(rookery, () => pushRookery(), (id) => store.settlements.get(id));
 
+  /**
+   * Colonies: the one tool that always asks, and the wall a colony lives
+   * behind. Both are handed in here, because both are the same fact about a
+   * settlement and the wall can only be built when the session spawns.
+   *
+   * The flag is raised through `sup.ask` rather than left to `canUseTool`:
+   * see colonytools for why. Everything below it — `baseFolder`, `found`,
+   * `sup` — is declared further down this function and only ever called from
+   * inside a running tool, long after.
+   */
+  const governorColonies = new GovernorColonies(
+    (id) => store.settlements.get(id),
+    () => baseFolder(),
+    (id, summary) => sup.ask(id, summary),
+    (founder, plan) => foundColony(founder, plan),
+  );
+
   sup = new Supervisor(
     store.settlements,
     (s) => {
@@ -283,8 +303,10 @@ app.whenReady().then(() => {
     () => store.defaults.permissionMode,
     claudeExecutable(),
     (profileId) => sessionResetsAt.get(profileId) ?? null,
-    // Both, merged: neither set of tools may be lost to the other.
-    (s) => mergeExtras(governorBoard.extrasFor(s), governorRookery.extrasFor(s)),
+    // All three, merged: no set of tools may be lost to another. The colony's
+    // is last because it is the only one that brings session options of its
+    // own — the wall — and nothing above it sets any.
+    (s) => mergeExtras(governorBoard.extrasFor(s), governorRookery.extrasFor(s), governorColonies.extrasFor(s)),
   );
 
   ipcMain.handle("getRealm", () => store.toRealm());
@@ -460,7 +482,7 @@ app.whenReady().then(() => {
     return dir;
   };
 
-  const found = async (input: { kind: SettlementKind; art?: string; name: string; folder: FolderChoice; hex: { q: number; r: number }; profileId: string }): Promise<Settlement> => {
+  const found = async (input: { kind: SettlementKind; art?: string; name: string; folder: FolderChoice; hex: { q: number; r: number }; profileId: string; colonyOf?: string | null }): Promise<Settlement> => {
     const taken = [...store.settlements.values()].some((s) => s.hex.q === input.hex.q && s.hex.r === input.hex.r);
     if (taken) throw new Error("that hex is occupied");
     const cwd = await resolveFolder(input.folder);
@@ -486,6 +508,9 @@ app.whenReady().then(() => {
       foundedAt: Date.now(),
       lastActiveAt: Date.now(),
       error: null,
+      // Only ever a settlement that is actually here: a colony of nobody is
+      // a wall built against a folder no one owns.
+      colonyOf: input.colonyOf && store.settlements.has(input.colonyOf) ? input.colonyOf : null,
     };
     store.settlements.set(s.id, s);
     store.save();
@@ -494,6 +519,76 @@ app.whenReady().then(() => {
   };
 
   ipcMain.handle("found", (_e, input: Parameters<typeof found>[0]) => found(input));
+
+  /**
+   * The nearest empty ground to a settlement, searched ring by ring.
+   *
+   * A colony wants to stand beside the one that founded it — the road between
+   * them is the point — so this takes the first free neighbour and only widens
+   * when it has to. The realm's own buildings are not ground.
+   */
+  const freeHexNear = (start: Hex): Hex => {
+    const taken = new Set([...store.settlements.values()].map((s) => hexKey(s.hex)));
+    for (const h of [store.cottageHex, hexPlus(store.cottageHex, BOUNTY_OFFSET), hexPlus(store.cottageHex, ROOKERY_OFFSET)]) {
+      taken.add(hexKey(h));
+    }
+    const seen = new Set([hexKey(start)]);
+    let ring = [start];
+    while (ring.length) {
+      const next: Hex[] = [];
+      for (const h of ring) {
+        for (const d of HEX_DIRECTIONS) {
+          const n = hexPlus(h, d);
+          const k = hexKey(n);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          // Off the drawn map is as good as nowhere: the settlement would
+          // exist and never be seen.
+          if (hexAway(n, store.cottageHex) > MAP_RADIUS) continue;
+          if (!taken.has(k)) return n;
+          next.push(n);
+        }
+      }
+      ring = next;
+    }
+    throw new Error("there is no empty ground left near this settlement");
+  };
+
+  /**
+   * A colony is built in its founder's house, so the two read as one family
+   * across the map even before you notice the road. A city always: a colony is
+   * a project of its own, and camps are reaped in twenty minutes.
+   */
+  const colonyArt = (founder: Settlement): SettlementArt => artFor("city", `city-${founder.art.slice(-1)}`);
+
+  /**
+   * Found a colony, once the settler has allowed it.
+   *
+   * Everything a colony needs that an ordinary founding does not: the folder
+   * made and `git init`-ed, so it is a repository of its own from the first
+   * minute; a hex beside its founder; and the brief, delivered as its first
+   * message, which is what sets it working.
+   */
+  const foundColony = async (founder: Settlement, plan: { name: string; dir: string; brief: string }): Promise<Settlement> => {
+    mkdirSync(plan.dir, { recursive: true });
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: plan.dir, timeout: 20_000, stdio: "ignore" });
+    } catch {
+      // No git, or it refused. The folder stands and the colony can run `git
+      // init` itself; this is a head start, not a precondition.
+    }
+    const colony = await found({
+      kind: "city",
+      art: colonyArt(founder),
+      name: plan.name,
+      folder: { mode: "existing", path: plan.dir },
+      hex: freeHexNear(founder.hex),
+      profileId: founder.profileId,
+      colonyOf: founder.id,
+    });
+    await sup.send(colony.id, colonyBrief(founder, colony, plan.brief));
+    return colony;
+  };
 
   // Looks only, so it never disturbs a running session — the house is redrawn
   // and the settlement carries on whatever it was doing.
@@ -523,6 +618,14 @@ app.whenReady().then(() => {
   ipcMain.handle("raze", (_e, id: string) => {
     sup.razed(id);
     store.settlements.delete(id);
+    // A colony outlives the settlement that founded it. The road goes, and so
+    // does the wall — at its next spawn, since session options are fixed once
+    // it is running, and a wall around a razed folder costs it nothing.
+    for (const c of store.settlements.values()) {
+      if (c.colonyOf !== id) continue;
+      c.colonyOf = null;
+      emit(c);
+    }
     board.forgetSettlement(id);
     pushBoard();
     lastNotifiedState.delete(id);

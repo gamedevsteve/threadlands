@@ -445,6 +445,23 @@ spellings, one settings object.
 Pass the whole block through the SDK's `settings` option, the same shape `--settings` takes.
 Confirm that during the Phase 0 spike before anything else depends on it.
 
+**Built, for colonies — and three things the spike corrected.** The sketch above is right in
+shape and wrong in three details, all of which cost a live session to find; `wallAgainst` in
+`colonytools.ts` is the version that works, and `npm run colony` is the proof.
+
+1. **The rule path has two slashes in all, not three.** `Edit(//${lib.cwd}/**)` reads as
+   `///Users/…` for an absolute `cwd`, which matches nothing and fails silently. It is `//`
+   plus the path without its leading slash.
+2. **The sandbox has to be opened back up, not only closed down.** Its default is writes in
+   the working directory, temp and added directories and nowhere else, which is far more
+   than this wall means: `npm install` cannot write `~/.npm`, `git push` cannot write
+   `~/.ssh/known_hosts`. Give the home folder back with `allowWrite` and take the library
+   out of it again with `denyWrite`. Deny wins over allow for the same path — proved, not
+   assumed.
+3. **A tool that must always ask cannot go through `canUseTool`.** `bypassPermissions`
+   auto-approves everything before the callback is consulted, so anything that may never act
+   unasked has to raise its own flag. `Supervisor.ask` is that, and it joins the same queue.
+
 ### Libraries
 
 A library's routes are **read-only by construction**. Threadlands refuses to create a writable
@@ -853,9 +870,18 @@ Built along the way, and not in the original plan:
 - A render loop that only draws when something changed, and a cached ground. See
   *Keeping the map cheap*.
 
-**The honest gap:** everything about §5 — walls, grants, routes, libraries — is still just
-this document. A settlement is scoped to its folder by `cwd` and nothing stops it reading
-outside. That is the next real piece of work, and the one the metaphor most depends on.
+- The rookery: letters between settlements, which only your forward ever delivers.
+- **Colonies, and the first real wall.** A settlement founds one with `found_colony`: a new
+  settlement in a new folder with a git repository of its own, which can read its founder's
+  folder and can never write to it. Both layers of §5's wall are built and proved against
+  live sessions by `npm run colony` — the permission rules for Edit and Write, the sandbox
+  for Bash. The map draws the road.
+
+**The honest gap:** §5 is half built. Walls are real, but only the one kind, and only in the
+direction a colony makes: there is no way to grant one settlement a folder without founding
+it, no library that declares its own policy, and no route you draw by hand. A settlement
+that is not a colony is still scoped to its folder by `cwd` alone, with nothing stopping it
+reading outside.
 
 
 

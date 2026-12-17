@@ -74,6 +74,8 @@ export class RealmStore {
         s.maxBudgetUsd ??= null;
         s.windowSpentUsd ??= 0;
         s.windowResetsAt ??= null;
+        // Not a colony, which is what a settlement founded before colonies is.
+        s.colonyOf ??= null;
         delete (s as { budgetResetAtUsd?: number }).budgetResetAtUsd;
         // Founded before houses existed, or wearing one that no longer suits
         // its kind: artFor settles it either way.
@@ -82,6 +84,11 @@ export class RealmStore {
         s.chat ??= [];
         s.error ??= null;
         this.settlements.set(s.id, s);
+      }
+      // A founder that is no longer here leaves its colonies standing, and
+      // ordinary: no road to draw, and no wall to build at the next spawn.
+      for (const s of this.settlements.values()) {
+        if (s.colonyOf && !this.settlements.has(s.colonyOf)) s.colonyOf = null;
       }
     } catch {
       /* first run */

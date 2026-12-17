@@ -177,6 +177,21 @@ export class Supervisor {
   }
 
   /**
+   * Raise a flag at a settlement that no tool call raised, and wait for the
+   * answer. For a tool that must never act unasked — founding a colony is the
+   * one — because `canUseTool` cannot be relied on for that: "Never ask" skips
+   * it entirely, and that mode is a decision about this settlement's folder,
+   * not permission to settle new ground.
+   *
+   * False when there is no governor to raise it on, so a caller that cannot
+   * ask never acts.
+   */
+  ask(id: string, summary: string, input: unknown = {}): Promise<boolean> {
+    const g = this.governors.get(id);
+    return g ? g.ask(summary, input) : Promise.resolve(false);
+  }
+
+  /**
    * Point a settlement at a different model.
    *
    * A live session changes in place — `setModel` works in streaming input mode,
@@ -518,6 +533,29 @@ export class Governor<S extends Session = Session> {
     );
     // The next one in the batch, or back to working with the flag down.
     this.showFlag();
+  }
+
+  /**
+   * Put a flag in the queue by hand, outside any tool call, and resolve with
+   * what the settler said. See `Supervisor.ask` for why this exists.
+   *
+   * It joins the same queue the tool calls use, so a governor that asked three
+   * things at once and then asks this is still answered one at a time, in
+   * order. A stopped governor answers no: nothing may act on silence.
+   */
+  ask(summary: string, input: unknown = {}): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false);
+    const flag: PendingFlag = {
+      id: randomUUID(),
+      toolName: "ask",
+      input,
+      summary,
+      raisedAt: Date.now(),
+    };
+    return new Promise<boolean>((resolve) => {
+      this.flags.push({ flag, resolve: (r) => resolve(r.behavior === "allow") });
+      this.showFlag();
+    });
   }
 
   start(): void {

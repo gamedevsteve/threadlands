@@ -125,6 +125,19 @@ to it and is refused the rest by name, that a report lands in the bounty's log
 and wakes the warden, and that the close flag's three answers each do what they
 say. **It spends real tokens** (about $0.30).
 
+```bash
+npm run colony
+```
+
+Founds a colony beside a real settlement and tries to break out of it, which is
+the only way to know the wall holds: it reads the founder's folder, then tries
+to Edit it, Write to it and `echo >` into it, first with the settler allowing
+every flag and then in **Never ask**, and checks the founder's folder on disk
+rather than believing what the governor says about it. It also runs a plain
+`npm install` and `npm run build` in the colony, because a wall that breaks the
+tools is in the wrong place. **It spends real tokens** (about $0.27) and
+reaches the network.
+
 `npm run usage` prints what the signed-in account has left, without spending
 anything.
 
@@ -299,6 +312,52 @@ and that is enough for it to know what to do next. A flag can carry its own
 Nothing in any of this messages a settlement or starts work. A governor is told
 its report was filed and that you will come back to it, and no more.
 
+### Colonies, and the wall around one
+
+A settlement can found a **colony**: a new settlement, in a new folder, with a
+git repository of its own. It exists because work that belongs in a package of
+its own kept being done inside the folder that wanted it — the consumer's repo
+quietly growing a second project inside itself.
+
+A colony is the only settlement that is given something, and the only one that
+is denied something.
+
+**It can read its founder's folder.** That is the point: a package written for
+one consumer has to be able to look at the consumer.
+
+**It can never write there.** Not with Edit, not with Write, not from the
+shell. When it has a change that belongs in the founder's repo, it sends it
+back as a letter at the rookery and you decide.
+
+The wall is written into the **colony's** session, because a folder cannot
+defend itself: permissions are per-session and never ambient, so a deny rule
+sitting in the founder's `.claude` is ignored by everyone reaching in.
+Threadlands writes every session's config, which is what makes this possible at
+all. It takes both layers, because the tools split — permission rules cover
+Edit and Write, the sandbox covers Bash and the processes it starts, and either
+on its own leaves a door open. See `wallAgainst` in `colonytools.ts`, and
+"Walls" in `BUILD_PLAN.md`.
+
+One thing about the sandbox is worth knowing, because the obvious setting is
+wrong. A sandbox allows writes in the working directory, temp and added
+directories and nowhere else — far more than this wall means. Left at that,
+`npm install` cannot write its cache in `~/.npm` and `git push` cannot add a
+host to `~/.ssh/known_hosts`, and a colony spends its first turn working around
+what looks like a broken machine. So the home folder is given back with
+`allowWrite` and the founder taken out of it again with `denyWrite`: the only
+thing a colony cannot do that any other settlement can is write to the one
+folder this is all about. `npm run colony` proves deny wins over allow there.
+
+Founding one is the single thing in the realm that **always** asks. The flag is
+raised by hand rather than left to the permission system, because **Never ask**
+skips that entirely — and that mode is a decision about one settlement's
+folder, not permission to go and settle somewhere else. Declining makes no
+folder and founds nothing.
+
+A colony is also a line in the founding form, **Colony of**, for one you start
+yourself. Razing a founder leaves its colonies standing: the road goes, and so
+does the wall, at the colony's next spawn.
+
 ### Notifications
 
 A settlement — and the warden — raises a system notification when it **needs
@@ -363,8 +422,10 @@ comes up "Not logged in". The default profile must leave it unset.
 
 ## Not yet
 
-Walls, libraries, trade routes, messengers, many workers per settlement, and
+Libraries, trade routes you declare by hand, many workers per settlement, and
 per-settlement accounts beyond the default profile. The map, the Keep, the flag,
-the reaper, the cottage and the bounty board — the warden, a governor's reading
-of it, and closing — are all done. The Guildhall is planned and not built. See
-`BUILD_PLAN.md` phases 5 and 6.
+the reaper, the cottage, the bounty board — the warden, a governor's reading of
+it, and closing — the rookery, and colonies with the wall around them are all
+done. Walls exist now, but only the one kind: a colony against its founder.
+There is still no way to grant one settlement a folder without founding it. The
+Guildhall is planned and not built. See `BUILD_PLAN.md` phases 5 and 6.

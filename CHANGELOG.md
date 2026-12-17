@@ -13,6 +13,32 @@ and versions follow [semver](https://semver.org/) — loosely, while below 1.0.
 
 ### Added
 
+- **A settlement can found a colony.** `found_colony` gives a governor a new
+  settlement in a new folder with a git repository of its own — for work that
+  is really a separate project, a package or a library, rather than more of
+  this one. It is the one thing in the realm that **always** asks: the flag is
+  raised by hand rather than through the permission system, because *Never ask*
+  skips that entirely, and that mode is a decision about one settlement's
+  folder and not permission to go and settle somewhere else. Declining makes no
+  folder and founds nothing. The colony lands on free ground beside its
+  founder, in its founder's house, and starts work on the brief it was given.
+  **Colony of** in the founding form does the same by hand.
+- **The wall.** A colony can read its founder's folder and can never write
+  there — not with Edit, not with Write, not from the shell — so work that
+  belongs in the founder's repo has to go back through the rookery rather than
+  being quietly done in place. It takes both layers, because the tools split:
+  permission rules for Edit and Write, the sandbox for Bash and everything it
+  starts. The sandbox is also opened back up to the home folder and the founder
+  taken out of it again, so a colony's `npm install` and `git push` behave like
+  any other settlement's. `npm run colony` founds one against a live session
+  and tries all three ways out, in *Ask every time* and in *Never ask*,
+  checking the founder's folder on disk rather than believing what the governor
+  says about it.
+- **A dirt road** between a settlement and the colony it founded, painted from
+  one rotated half-road mask and filled with the ground's own dirt texture.
+- **With me / Background**, beside Compact: whether you are waiting on this
+  governor. The line travels with every message, so it needs nothing set up in
+  the project, and the bubble shows it as a tag rather than text.
 - **Governors can write to the rookery.** Four tools, next to the board's, and
   the whole of what one settlement can say to another: `send_finding` with the
   evidence for something wrong in another settlement's code, `send_plan` written

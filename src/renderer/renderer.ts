@@ -6,7 +6,7 @@
  */
 import { hexCorners, hexDistance, hexEq, hexLine, hexSpiral, hexToPixel, pixelToHex } from "./hex.js";
 import { Marked, marked } from "marked";
-import { NOTIFY_WHEN, PERMISSION_MODES, SETTLEMENT_ART, artFor, defaultArt } from "../shared/types.js";
+import { BOUNTY_OFFSET, MAP_RADIUS, NOTIFY_WHEN, PERMISSION_MODES, ROOKERY_OFFSET, SETTLEMENT_ART, artFor, defaultArt } from "../shared/types.js";
 import type {
   AccountBudget,
   FolderChoice,
@@ -27,7 +27,7 @@ import { bountyRef } from "../shared/types.js";
 
 type Keep = {
   getRealm(): Promise<Realm>;
-  found(i: { kind: SettlementKind; art: SettlementArt; name: string; folder: FolderChoice; hex: { q: number; r: number }; profileId: string }): Promise<Settlement>;
+  found(i: { kind: SettlementKind; art: SettlementArt; name: string; folder: FolderChoice; hex: { q: number; r: number }; profileId: string; colonyOf?: string | null }): Promise<Settlement>;
   raze(id: string): Promise<void>;
   move(id: string, hex: { q: number; r: number }): Promise<void>;
   send(id: string, text: string): Promise<void>;
@@ -74,17 +74,9 @@ type Keep = {
 };
 const keep = (window as unknown as { keep: Keep }).keep;
 
-const MAP_RADIUS = 14;        // rings of hexes from the cottage
-/**
- * The bounty board: due west of the cottage, level with it, six columns out.
- * Not built yet, so it stands greyed out and nothing can be raised on it.
- */
-const BOUNTY_OFFSET = { q: -6, r: 3 };
-/**
- * The rookery, where messengers will fly from: up and to the right of the
- * cottage, at q 2, r -4. Not working yet; it stands, and says so.
- */
-const ROOKERY_OFFSET = { q: 2, r: -4 };
+// How far the map reaches and where the realm's own buildings stand are in
+// shared/types.ts: the Keep places a colony on free ground without drawing
+// anything, and the two have to agree about where there is ground to place it.
 function rookeryHex(): { q: number; r: number } {
   return { q: realm.cottageHex.q + ROOKERY_OFFSET.q, r: realm.cottageHex.r + ROOKERY_OFFSET.r };
 }
@@ -151,6 +143,8 @@ let foundKind: SettlementKind = "camp";
 let foundArt: SettlementArt = "camp-1";
 /** Where the folder is coming from: one you have, one to make, one to clone. */
 let foundMode: FolderChoice["mode"] = "existing";
+/** The settlement founding it, if this one is a colony. Null is the usual case. */
+let foundColonyOf: string | null = null;
 let budgets: AccountBudget[] = [];
 let budgetsLoading = false;
 let models: ModelChoice[] = [];
@@ -1722,6 +1716,7 @@ function clickHex(h: { q: number; r: number }): void {
     foundKind = building.kind;
     foundArt = building.art;
     foundMode = "existing";
+    foundColonyOf = null;
     setBuilding(null);
   } else {
     // Bare ground, nothing in hand. Founding belongs to the build tool now, so
@@ -1939,6 +1934,16 @@ function renderFounding(h: { q: number; r: number }): string {
       <p class="muted hint">The settlement takes the folder git makes, not the one above it.</p>
     </div>
     <label>Name</label><input id="f-name" placeholder="defaults to the folder name" />
+    <label>Colony of</label>
+    <select id="f-colony">
+      <option value="">Nobody — a settlement of its own</option>
+      ${[...byId.values()]
+        .map((o) => `<option value="${esc(o.id)}"${foundColonyOf === o.id ? " selected" : ""}>${esc(o.name)}</option>`)
+        .join("")}
+    </select>
+    <p class="muted hint">A colony can <b>read</b> that settlement's folder and can <b>never write</b> to it —
+      not by editing, not from the shell. A road is drawn between the two. Changes it wants there go back
+      through the rookery.</p>
     <label>Account</label>
     <select id="f-profile">${realm.profiles.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}</select>
     <p class="muted" style="font-size:11px">A settlement is scoped to its folder and cannot change account later without losing its transcript.</p>
@@ -2024,6 +2029,21 @@ function runSummary(entries: Session["chat"][number][]): string {
   if (!steps) return `${entries.length} note${entries.length === 1 ? "" : "s"}`;
   const parts = [...counts].map(([v, n]) => `${v} ${n}`);
   return `${steps} step${steps === 1 ? "" : "s"} · ${parts.join(" · ")}`;
+}
+
+/**
+ * Which settlement founded this one, and what the wall between them means.
+ *
+ * Worth a line in the details because the wall is otherwise invisible: a
+ * colony reaching into a folder it cannot write to behaves differently from
+ * every other settlement, and nothing else on screen says so.
+ */
+function renderColony(s: Settlement): string {
+  const founder = s.colonyOf ? byId.get(s.colonyOf) : undefined;
+  if (!founder) return "";
+  return `<div class="kv"><span class="k">Colony of</span><span class="v">${esc(founder.name)}</span></div>
+    <p class="muted hint">Reads <span class="mono">${esc(founder.cwd)}</span> and cannot write there —
+      not by editing, not from the shell.</p>`;
 }
 
 /**
@@ -2135,6 +2155,7 @@ function renderSettlement(s: Settlement): string {
       <div class="layer details${detailsOpen ? " open" : ""}" id="details" data-layer="details">
         <div class="kv"><span class="k">Folder</span><span class="v mono">${esc(s.cwd)}</span></div>
         <div class="kv"><span class="k">Account</span><span class="v mono">${esc(s.profileId)}</span></div>
+        ${renderColony(s)}
         ${renderSpend(s)}
         <div class="kv"><span class="k">Founded</span><span class="v">${esc(new Date(s.foundedAt).toLocaleDateString())}</span></div>
 
@@ -3028,6 +3049,10 @@ function render(): void {
       });
     });
 
+    pane.querySelector("#f-colony")?.addEventListener("change", (e) => {
+      foundColonyOf = (e.target as HTMLSelectElement).value || null;
+    });
+
     const go = pane.querySelector("#f-go") as HTMLButtonElement;
     go?.addEventListener("click", async () => {
       const value = (sel: string) => (pane.querySelector(sel) as HTMLInputElement | null)?.value.trim() ?? "";
@@ -3053,6 +3078,7 @@ function render(): void {
           folder,
           hex: h,
           profileId: (pane.querySelector("#f-profile") as HTMLSelectElement).value,
+          colonyOf: foundColonyOf,
         });
         byId.set(made.id, made);
         founding = null;
@@ -3889,6 +3915,17 @@ window.addEventListener("resize", () => {
   /** Arm the build tool without the palette, for driving a test. */
   build: (kind: SettlementKind = "camp", art?: string) =>
     setBuilding({ kind, art: artFor(kind, art) }),
+  /** Open the founding form on a hex, without having to aim a click at it. */
+  foundAt(q = 3, r = 2, kind: SettlementKind = "city", art?: string) {
+    selected = null;
+    cottageOpen = boardOpen = rookeryOpen = false;
+    foundKind = kind;
+    foundArt = artFor(kind, art);
+    foundMode = "existing";
+    foundColonyOf = null;
+    founding = { q, r };
+    render();
+  },
   palette: () => buildBtn.click(),
   /** The renderer's own copy of a settlement — mutate it to stage a view. */
   get: (id?: string) => byId.get(id ?? selected ?? [...byId.keys()][0] ?? ""),
