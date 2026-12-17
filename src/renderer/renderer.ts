@@ -1967,7 +1967,12 @@ function renderChat(s: Session): string {
       if (g.kind === "bubble") {
         // Both sides speak markdown. The governor gets your text exactly as
         // typed; only the bubble renders it.
-        return `<div class="msg ${g.entry.role} md">${markdown(g.entry.text, g.entry.role === "you" ? yourMarkdown : marked)}</div>`;
+        if (g.entry.role === "you") {
+          const { pace, text } = splitPace(g.entry.text);
+          const tag = pace ? `<span class="pacetag">${pace === "bg" ? "🌙 in the background" : "⚡ with you"}</span>` : "";
+          return `<div class="msg you md">${tag}${markdown(text, yourMarkdown)}</div>`;
+        }
+        return `<div class="msg ${g.entry.role} md">${markdown(g.entry.text, marked)}</div>`;
       }
       // The last run is still unfolding if nothing has answered it yet.
       const unfinished = i === groups.length - 1 && s.state !== "idle" && s.state !== "dormant";
@@ -3121,6 +3126,56 @@ async function refreshBudgets(): Promise<void> {
 
 // ── composer ──────────────────────────────────────────────────────────────────
 
+// ── pace: with you, or in the background ──────────────────────────────────────
+//
+// One switch per settlement, kept on this machine. Every message to a governor
+// starts with a line saying which it is, so the rule travels with the message
+// and works in every project with nothing to set up; the bubble hides the line
+// and shows a small tag instead. Deploys and releases get full checks either way.
+
+type Pace = "with" | "bg";
+const PACE_LINES: Record<Pace, string> = {
+  with:
+    "[Threadlands pace: with you. Steve is iterating with you right now and waiting on each reply. " +
+    "Keep checks quick and proportional: build, a screenshot, or the one test that covers what you changed. " +
+    "Do not run full test suites, every simulator or long end-to-end runs unless he asks, or the work is a " +
+    "deploy, release, tag or version bump. If a check would take more than a couple of minutes, ask first.]",
+  bg:
+    "[Threadlands pace: in the background. Steve is not waiting on you. Take the time you need: run the " +
+    "full checks and test suites that cover your change before you report back.]",
+};
+const PACE_RE = /^\[Threadlands pace: (with you|in the background)\.[^\]]*\]\n\n/;
+
+function splitPace(text: string): { pace: Pace | null; text: string } {
+  const m = text.match(PACE_RE);
+  if (!m) return { pace: null, text };
+  return { pace: m[1] === "with you" ? "with" : "bg", text: text.slice(m[0].length) };
+}
+
+const paces: Record<string, Pace> = JSON.parse(localStorage.getItem("paces") || "{}");
+const paceOf = (id: string): Pace => paces[id] ?? "with";
+const paceBtn = document.getElementById("pace")!;
+
+function drawPace(): void {
+  const s = selected && !boardOpen ? byId.get(selected) : null;
+  paceBtn.classList.toggle("hidden", !s);
+  if (!s) return;
+  const p = paceOf(s.id);
+  paceBtn.className = `pace ${p}`;
+  paceBtn.textContent = p === "with" ? "⚡ With me" : "🌙 Background";
+  paceBtn.title =
+    p === "with"
+      ? "With me: you're iterating, so the governor keeps checks quick and skips full test suites. Click for Background."
+      : "Background: the governor takes the time it needs and runs full tests. Click for With me.";
+}
+
+paceBtn.addEventListener("click", () => {
+  if (!selected) return;
+  paces[selected] = paceOf(selected) === "with" ? "bg" : "with";
+  localStorage.setItem("paces", JSON.stringify(paces));
+  drawPace();
+});
+
 // ── jump to the newest message ────────────────────────────────────────────────
 //
 // The pane is rebuilt on every update, so the chat element comes and goes: find
@@ -3143,7 +3198,7 @@ toBottomBtn.addEventListener("click", () => {
   if (el) el.scrollTop = el.scrollHeight;
 });
 pane.addEventListener("scroll", updateToBottom, { capture: true, passive: true });
-new MutationObserver(() => requestAnimationFrame(updateToBottom)).observe(pane, { childList: true, subtree: true });
+new MutationObserver(() => requestAnimationFrame(() => { updateToBottom(); drawPace(); })).observe(pane, { childList: true, subtree: true });
 window.addEventListener("resize", updateToBottom);
 
 // ── images in the chat ──────────────────────────────────────────────────────
@@ -3259,6 +3314,8 @@ async function sendPrompt(): Promise<void> {
   }
   if (!text) return;
   promptEl.value = "";
+  // Slash commands go through as typed; everything else carries the pace.
+  if (!text.startsWith("/")) text = `${PACE_LINES[paceOf(s.id)]}\n\n${text}`;
   try {
     await keep.send(s.id, text);
   } catch (e) {

@@ -634,6 +634,10 @@
   /* A remembered height can never push the conversation off a smaller window. */
   #prompt { max-height: 60vh; }
   .composer .btns { margin: 8px 0 0; }
+  /* How hard the governor should check its work: you're iterating, or it has all the time it needs. */
+  .pace.with { border-color: var(--accent); }
+  .pace.bg { opacity: .85; }
+  .msg .pacetag { display: block; font-size: 11px; opacity: .6; margin: 0 0 4px; letter-spacing: .02em; }
   /* Floats over the foot of the conversation whenever you have scrolled up. */
   .tobottom {
     position: absolute; right: 18px; bottom: calc(100% + 10px); z-index: 3;
@@ -733,6 +737,7 @@
         <button id="terminal">Open terminal</button>
         <button id="stop">Interrupt</button>
         <button id="compact" title="Replace this conversation's history with a summary, so each message costs less. Same as typing /compact.">Compact</button>
+        <button id="pace" class="pace"></button>
       </div>
     </div>
   </aside>
