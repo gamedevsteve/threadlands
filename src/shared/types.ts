@@ -142,6 +142,11 @@ export type Settlement = Session & {
   /** Overrides the realm default. Null means follow it. */
   permissionMode: PermissionModeValue | null;
   foundedAt: number;
+  /**
+   * The settlement that founded this one as a colony, if any. The map draws a
+   * road between them. Optional: settlements founded before colonies lack it.
+   */
+  colonyOf?: string | null;
 };
 
 /**

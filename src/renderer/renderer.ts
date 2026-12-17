@@ -4,7 +4,7 @@
  * Canvas 2D, flat-top hex grid, and the panels beside it. This file never
  * imports the Agent SDK; every fact about a session arrives over `window.keep`.
  */
-import { hexCorners, hexDistance, hexEq, hexSpiral, hexToPixel, pixelToHex } from "./hex.js";
+import { hexCorners, hexDistance, hexEq, hexLine, hexSpiral, hexToPixel, pixelToHex } from "./hex.js";
 import { Marked, marked } from "marked";
 import { NOTIFY_WHEN, PERMISSION_MODES, SETTLEMENT_ART, artFor, defaultArt } from "../shared/types.js";
 import type {
@@ -549,6 +549,117 @@ async function loadGround(): Promise<void> {
   ]);
 }
 
+// ── roads ─────────────────────────────────────────────────────────────────────
+//
+// A colony is joined to the settlement that founded it by a dirt road. The road
+// is one painted mask — half a road, from a hex's centre out to its right edge —
+// rotated to face each neighbour along the way, so two halves meet on every
+// shared edge and any path is just pieces of the same stroke. The pieces are
+// drawn onto their own layer, filled with the dirt texture (anchored to the
+// world, like the grass, so it pans and zooms with it), and laid on the ground.
+
+let roadMask: HTMLCanvasElement | null = null;
+const roadLayer = document.createElement("canvas");
+/** How far past the shared edge each half runs, so the joins overlap. */
+const ROAD_REACH = 1.1;
+/** Thickness, relative to the mask as painted. */
+const ROAD_WIDTH = 4.5;
+
+async function loadRoads(): Promise<void> {
+  const img = new Image();
+  const loaded = new Promise<boolean>((res) => {
+    img.onload = () => res(true);
+    img.onerror = () => res(false);
+  });
+  img.src = "./assets/road-mask.png";
+  const dirt = new Image();
+  const dirtLoaded = new Promise<void>((res) => {
+    dirt.onload = () => { sprites["ground/dirt"] = dirt; res(); };
+    dirt.onerror = () => res();
+  });
+  dirt.src = "./assets/ground/dirt.png";
+  if (!(await loaded)) return;
+  // The mask is painted white on black; turn brightness into transparency.
+  const c = document.createElement("canvas");
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  const g = c.getContext("2d")!;
+  g.drawImage(img, 0, 0);
+  const px = g.getImageData(0, 0, c.width, c.height);
+  for (let i = 0; i < px.data.length; i += 4) {
+    const lum = (px.data[i]! + px.data[i + 1]! + px.data[i + 2]!) / 3;
+    px.data[i] = px.data[i + 1] = px.data[i + 2] = 255;
+    px.data[i + 3] = lum;
+  }
+  g.putImageData(px, 0, 0);
+  roadMask = c;
+  await dirtLoaded;
+}
+
+/** Every road on the map, as the two settlements it joins. */
+function roadsToDraw(): [Settlement, Settlement][] {
+  const out: [Settlement, Settlement][] = [];
+  for (const s of byId.values()) {
+    const from = s.colonyOf ? byId.get(s.colonyOf) : undefined;
+    if (from) out.push([from, s]);
+  }
+  return out;
+}
+
+function drawRoads(size: number): void {
+  const routes = roadsToDraw();
+  const dirt = sprites["ground/dirt"];
+  if (!routes.length || !roadMask || !dirt) return;
+
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (roadLayer.width !== Math.round(w * dpr) || roadLayer.height !== Math.round(h * dpr)) {
+    roadLayer.width = Math.round(w * dpr);
+    roadLayer.height = Math.round(h * dpr);
+  }
+  const g = roadLayer.getContext("2d")!;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.globalCompositeOperation = "source-over";
+  g.clearRect(0, 0, w, h);
+
+  const half = (from: Settlement["hex"], toward: Settlement["hex"]) => {
+    const a = hexToPixel(from, size);
+    const b = hexToPixel(toward, size);
+    const c = worldToScreen(a.x, a.y);
+    const reach = (Math.hypot(b.x - a.x, b.y - a.y) / 2) * ROAD_REACH;
+    g.save();
+    g.translate(c.x, c.y);
+    g.rotate(Math.atan2(b.y - a.y, b.x - a.x));
+    // The mask's centre is the hex's centre; its right edge is where this half ends.
+    g.drawImage(roadMask!, -reach, -reach * ROAD_WIDTH, reach * 2, reach * 2 * ROAD_WIDTH);
+    g.restore();
+  };
+  for (const [a, b] of routes) {
+    const path = hexLine(a.hex, b.hex);
+    for (let i = 0; i + 1 < path.length; i++) {
+      half(path[i]!, path[i + 1]!);
+      half(path[i + 1]!, path[i]!);
+    }
+  }
+
+  // Fill the stroke with dirt, at the grass's scale and anchored to the world.
+  const pat = g.createPattern(dirt, "repeat");
+  if (pat) {
+    const origin = worldToScreen(0, 0);
+    const k = (camera.zoom * groundSize) / dirt.naturalWidth;
+    pat.setTransform(new DOMMatrix().translateSelf(origin.x, origin.y).scaleSelf(k));
+    g.globalCompositeOperation = "source-in";
+    g.fillStyle = pat;
+    g.fillRect(0, 0, w, h);
+    g.globalCompositeOperation = "source-over";
+  }
+  // A touch see-through, so the grass's light and shade still reads under it.
+  ctx.save();
+  ctx.globalAlpha = 0.88;
+  ctx.drawImage(roadLayer, 0, 0, w, h);
+  ctx.restore();
+}
+
 /** Deterministic, well-mixed, and cheap. The same site always hashes the same. */
 function hash2(x: number, y: number): number {
   let n = (x * 374761393 + y * 668265263) | 0;
@@ -1084,6 +1195,7 @@ function draw(): void {
   for (const s of byId.values()) occupied.set(`${s.hex.q},${s.hex.r}`, s);
 
   drawGround(size);
+  drawRoads(size);
 
   // Name plates are collected and drawn after every sprite.
   const plates: (() => void)[] = [];
@@ -3803,6 +3915,7 @@ window.addEventListener("resize", () => {
 
   await Promise.all([
     loadGround(),
+    loadRoads(),
     ...[
       ...SETTLEMENT_ART.map((a) => a.value),
       "cottage",

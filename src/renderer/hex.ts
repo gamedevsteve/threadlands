@@ -62,3 +62,17 @@ export function hexDistance(a: Hex, b: Hex): number {
   const dr = a.r - b.r;
   return Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr));
 }
+
+/** Every hex on the straight line from a to b, both ends included. */
+export function hexLine(a: Hex, b: Hex): Hex[] {
+  const n = hexDistance(a, b);
+  const out: Hex[] = [];
+  // A hair of nudge so a line along a hex edge always falls the same way.
+  const aq = a.q + 1e-6, ar = a.r + 1e-6;
+  const bq = b.q + 1e-6, br = b.r + 1e-6;
+  for (let i = 0; i <= n; i++) {
+    const t = n === 0 ? 0 : i / n;
+    out.push(hexRound(aq + (bq - aq) * t, ar + (br - ar) * t));
+  }
+  return out;
+}
