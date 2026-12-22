@@ -4,7 +4,7 @@
  * Canvas 2D, flat-top hex grid, and the panels beside it. This file never
  * imports the Agent SDK; every fact about a session arrives over `window.keep`.
  */
-import { hexCorners, hexDistance, hexEq, hexLine, hexSpiral, hexToPixel, pixelToHex } from "./hex.js";
+import { hexCorners, hexDistance, hexEq, hexSpiral, hexToPixel, pixelToHex } from "./hex.js";
 import { Marked, marked } from "marked";
 import { BOUNTY_OFFSET, MAP_RADIUS, NOTIFY_WHEN, PERMISSION_MODES, ROOKERY_OFFSET, SETTLEMENT_ART, artFor, defaultArt } from "../shared/types.js";
 import type {
@@ -554,8 +554,10 @@ async function loadGround(): Promise<void> {
 
 let roadMask: HTMLCanvasElement | null = null;
 const roadLayer = document.createElement("canvas");
-/** How far past the shared edge each half runs, so the joins overlap. */
-const ROAD_REACH = 1.1;
+/** How long one piece of road is, in hex radii. */
+const ROAD_PIECE = 0.9;
+/** Where the road stops short of a city's centre, in hex radii: the tile's edge. */
+const ROAD_CLEAR = 0.8;
 /** Thickness, relative to the mask as painted. */
 const ROAD_WIDTH = 4.5;
 
@@ -616,24 +618,35 @@ function drawRoads(size: number): void {
   g.globalCompositeOperation = "source-over";
   g.clearRect(0, 0, w, h);
 
-  const half = (from: Settlement["hex"], toward: Settlement["hex"]) => {
-    const a = hexToPixel(from, size);
-    const b = hexToPixel(toward, size);
-    const c = worldToScreen(a.x, a.y);
-    const reach = (Math.hypot(b.x - a.x, b.y - a.y) / 2) * ROAD_REACH;
-    g.save();
-    g.translate(c.x, c.y);
-    g.rotate(Math.atan2(b.y - a.y, b.x - a.x));
-    // The mask's centre is the hex's centre; its right edge is where this half ends.
-    g.drawImage(roadMask!, -reach, -reach * ROAD_WIDTH, reach * 2, reach * 2 * ROAD_WIDTH);
-    g.restore();
-  };
+  // One straight road, from the edge of one city's tile to the edge of the
+  // other's: never under a building (a sleeping city is drawn see-through),
+  // and never stepping hex by hex, which on flat-top hexes zig-zags whenever
+  // the two sit level. The mask's road runs from its centre to its right edge,
+  // so each piece covers half the mask's width; pieces overlap a little so the
+  // painted ends blend into one stroke.
+  const piece = size * ROAD_PIECE;
   for (const [a, b] of routes) {
-    const path = hexLine(a.hex, b.hex);
-    for (let i = 0; i + 1 < path.length; i++) {
-      half(path[i]!, path[i + 1]!);
-      half(path[i + 1]!, path[i]!);
+    const pa = hexToPixel(a.hex, size);
+    const pb = hexToPixel(b.hex, size);
+    const dx = pb.x - pa.x;
+    const dy = pb.y - pa.y;
+    const dist = Math.hypot(dx, dy);
+    const clear = size * ROAD_CLEAR;
+    const length = dist - clear * 2;
+    if (length <= 0) continue;
+    const start = worldToScreen(pa.x + (dx / dist) * clear, pa.y + (dy / dist) * clear);
+    const n = Math.max(1, Math.ceil(length / (piece * 0.8)));
+    const step = n === 1 ? 0 : (length - piece) / (n - 1);
+    const len = Math.min(piece, length);
+    g.save();
+    g.translate(start.x, start.y);
+    g.rotate(Math.atan2(dy, dx));
+    for (let i = 0; i < n; i++) {
+      const x = n === 1 ? 0 : i * step;
+      // The mask's centre goes at the piece's start; its right edge at the end.
+      g.drawImage(roadMask!, x - len, -len * ROAD_WIDTH, len * 2, len * 2 * ROAD_WIDTH);
     }
+    g.restore();
   }
 
   // Fill the stroke with dirt, at the grass's scale and anchored to the world.
