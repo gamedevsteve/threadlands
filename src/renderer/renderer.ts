@@ -22,6 +22,7 @@ import type {
 } from "../shared/types.js";
 import type { Board, BoardOp, Bounty, Ledger, Warden } from "../shared/types.js";
 import type { Letter, LetterAuthor, Rookery, RookeryOp } from "../shared/types.js";
+import type { Council, CouncilOp, CouncilPost, Councils } from "../shared/types.js";
 import { letterRef } from "../shared/types.js";
 import { bountyRef } from "../shared/types.js";
 
@@ -71,6 +72,11 @@ type Keep = {
   wardenSetModel(model: string | null): Promise<void>;
   wardenSetBudget(usd: number | null): Promise<void>;
   onFocusBoard(cb: () => void): void;
+  getCouncils(): Promise<Councils>;
+  councilOp(op: CouncilOp): Promise<Councils>;
+  onCouncils(cb: (c: Councils) => void): void;
+  onFocusCouncil(cb: (colonyId: string) => void): void;
+  refoundAsFork(id: string): Promise<Settlement>;
 };
 const keep = (window as unknown as { keep: Keep }).keep;
 
@@ -235,6 +241,18 @@ let board: Board = {
     lastActiveAt: 0, error: null,
   },
 };
+/**
+ * The councils, and which road's thread the panel is open on.
+ *
+ * `councilOpen` is a colony's id, because a council is one road and a road is
+ * one colony: the mayor's end. A road with nothing said along it yet has no
+ * council in here at all, and opening it shows an empty thread you can start.
+ */
+let councils: Councils = { councils: [] };
+let councilOpen: string | null = null;
+/** Which waiting proposal has its decision open. One at a time. */
+let proposalOpen: string | null = null;
+
 let boardLedger: string | null = null;
 let boardBounty: string | null = null;
 let boardFilter: "open" | "done" | "all" = "open";
@@ -242,6 +260,8 @@ let boardFilter: "open" | "done" | "all" = "open";
 let deleteArmed: string | null = null;
 let razeArmed: string | null = null;
 let razeTyped = "";
+/** Re-founding a colony as a fork is two clicks: the first arms it. */
+let refoundArmed: string | null = null;
 
 const canvas = document.getElementById("map") as HTMLCanvasElement;
 const ctx = canvas.getContext("2d")!;
@@ -667,6 +687,81 @@ function drawRoads(size: number): void {
   ctx.restore();
 }
 
+/** How close to the middle of a road a click counts as a click on it, in hex radii. */
+const ROAD_HIT = 0.32;
+
+/**
+ * The stretch of a road that is actually drawn, in screen pixels.
+ *
+ * Both the hit test and the flag want the same thing — where the road really
+ * is — and `drawRoads` works it out from the two centres and `ROAD_CLEAR`, so
+ * it is worked out once here instead of twice there.
+ */
+function roadLine(a: Settlement, b: Settlement, size: number): { ax: number; ay: number; bx: number; by: number } | null {
+  const pa = hexToPixel(a.hex, size);
+  const pb = hexToPixel(b.hex, size);
+  const sa = worldToScreen(pa.x, pa.y);
+  const sb = worldToScreen(pb.x, pb.y);
+  const dx = sb.x - sa.x;
+  const dy = sb.y - sa.y;
+  const dist = Math.hypot(dx, dy);
+  const clear = size * ROAD_CLEAR;
+  if (dist <= clear * 2) return null;
+  return {
+    ax: sa.x + (dx / dist) * clear,
+    ay: sa.y + (dy / dist) * clear,
+    bx: sb.x - (dx / dist) * clear,
+    by: sb.y - (dy / dist) * clear,
+  };
+}
+
+/**
+ * The colony whose road is under this point on screen, if any.
+ *
+ * A road is a colony's: one road, one council, one mayor at the far end of
+ * it. Clicking it opens that thread.
+ */
+function roadAt(sx: number, sy: number): Settlement | null {
+  const size = hexSize();
+  for (const [founder, colony] of roadsToDraw()) {
+    const line = roadLine(founder, colony, size);
+    if (!line) continue;
+    const dx = line.bx - line.ax;
+    const dy = line.by - line.ay;
+    const len2 = dx * dx + dy * dy;
+    if (!len2) continue;
+    const t = Math.max(0, Math.min(1, ((sx - line.ax) * dx + (sy - line.ay) * dy) / len2));
+    const d = Math.hypot(sx - (line.ax + dx * t), sy - (line.ay + dy * t));
+    if (d <= size * ROAD_HIT) return colony;
+  }
+  return null;
+}
+
+/**
+ * The flag on a road whose council is waiting for you.
+ *
+ * Standing in the middle of the road rather than beside a building, because
+ * the thing that wants you is the road: neither settlement is blocked, and
+ * clicking either of them would not show you the argument. The same waving
+ * sprite a settlement raises, a little smaller, so it reads as the same
+ * request without pretending to be a settlement.
+ */
+function drawRoadFlags(size: number, t: number): void {
+  for (const [founder, colony] of roadsToDraw()) {
+    if (!colony.councilPaused) continue;
+    const line = roadLine(founder, colony, size);
+    if (!line) continue;
+    const frame = Math.floor(t / (1000 / FLAG_FPS)) % FLAG_FRAMES;
+    const img = sprites[`flag-${frame}`];
+    if (!img) continue;
+    const h = size * FLAG_HEIGHT * 0.78;
+    const w = h * (img.width / img.height);
+    const x = (line.ax + line.bx) / 2;
+    const y = (line.ay + line.by) / 2;
+    ctx.drawImage(img, x - w * FLAG_SHAFT, y - h, w, h);
+  }
+}
+
 /** Deterministic, well-mixed, and cheap. The same site always hashes the same. */
 function hash2(x: number, y: number): number {
   let n = (x * 374761393 + y * 668265263) | 0;
@@ -1045,13 +1140,13 @@ function drawSprite(
  */
 function drawFlagPole(
   state: SettlementState,
+  raised: boolean,
   sprite: string,
   cx: number,
   cy: number,
   size: number,
   t: number,
 ): void {
-  const raised = state === "needs_you";
   const frame = Math.floor(t / (1000 / FLAG_FPS)) % FLAG_FRAMES;
   const img = sprites[raised ? `flag-${frame}` : "flag-pole"];
   if (!img) return;
@@ -1264,7 +1359,7 @@ function draw(): void {
     if (boardOpen) glow.push({ colour: "#e0b050", blur: size * 0.26, passes: 4 });
     else if (hovered) glow.push({ colour: "rgba(240,246,248,.85)", blur: size * 0.14, passes: 2 });
     // The warden's flag, on the board it keeps. Behind the board itself.
-    drawFlagPole(warden, "bounty-board", x, y, size, t);
+    drawFlagPole(warden, warden === "needs_you", "bounty-board", x, y, size, t);
     drawSprite("bounty-board", x, y, size, false, glow);
     // The warden himself, standing at the board's right-hand side, the way you
     // stand by the cottage: fixed to it in world units, so he keeps his place
@@ -1380,21 +1475,28 @@ function draw(): void {
       strokeHex(at.x, at.y, size, carrying.ok ? "rgba(240,246,248,.85)" : "rgba(224,90,60,.9)", 2.5);
     }
     // Behind the building, so anything that leans in is overlapped by it.
-    drawFlagPole(s.state, artOf(s), dx, dy, size, t);
+    // A paused council raises the same flag: the mayor's city is where you
+    // look for a road that wants you, and the road may be off-screen.
+    drawFlagPole(s.state, s.state === "needs_you" || !!s.councilPaused, artOf(s), dx, dy, size, t);
     drawSprite(artOf(s), dx, dy, size, s.state === "dormant", glows);
 
     // The plate carries state too: amber when it wants you, washed out when dormant.
-    const tint =
-      s.state === "needs_you" ? "#ffb08a" : s.state === "dormant" ? "#b9bfbd" : "#f4ead2";
+    const wants = s.state === "needs_you" || !!s.councilPaused;
+    const tint = wants ? "#ffb08a" : s.state === "dormant" ? "#b9bfbd" : "#f4ead2";
     const ink = s.state === "dormant" ? "#4a5356" : "#2d2112";
     const worthShowing =
       camera.zoom >= BANNER_ALL_BELOW ||
       s.id === selected ||
-      s.state === "needs_you" ||
+      wants ||
       (!!hover && hexEq(hover, s.hex));
     const foot = spriteFoot(artOf(s), dy, size);
     if (worthShowing) plates.push(() => nameplate(s.name, dx, foot, tint, ink));
   }
+
+  // A waiting council's flag, over the buildings rather than under them: it
+  // stands in open road, but a road runs between two cities and the whole
+  // point of it is to be seen.
+  drawRoadFlags(size, t);
 
   // Names last, so a neighbouring settlement's sprite can never cover one. The
   // selected settlement's plate goes on top of the rest.
@@ -1404,7 +1506,7 @@ function draw(): void {
     if (s) {
       const p = hexToPixel(s.hex, size);
       const { x, y } = worldToScreen(p.x, p.y);
-      const tint = s.state === "needs_you" ? "#ffb08a" : s.state === "dormant" ? "#b9bfbd" : "#fff6e2";
+      const tint = s.state === "needs_you" || s.councilPaused ? "#ffb08a" : s.state === "dormant" ? "#b9bfbd" : "#fff6e2";
       nameplate(s.name, x, spriteFoot(artOf(s), y, size), tint, s.state === "dormant" ? "#4a5356" : "#2d2112");
     }
   }
@@ -1434,7 +1536,7 @@ function animating(): boolean {
   // The warden's flag waves on the board, so the board animates for it too.
   if (board.warden.state === "working" || board.warden.state === "needs_you") return true;
   for (const s of byId.values()) {
-    if (s.state === "working" || s.state === "needs_you") return true;
+    if (s.state === "working" || s.state === "needs_you" || s.councilPaused) return true;
   }
   return false;
 }
@@ -1545,9 +1647,18 @@ window.addEventListener("mousemove", (e) => {
       camera.x = drag.cx + dx;
       camera.y = drag.cy + dy;
     }
-  } else {
+  } else if (hover && settlementAt(hover)) {
     // A settlement under the pointer advertises that it can be picked up.
-    canvas.style.cursor = hover && settlementAt(hover) ? "grab" : "";
+    canvas.style.cursor = "grab";
+  } else {
+    // And a road advertises that there is a conversation along it.
+    const r2 = canvas.getBoundingClientRect();
+    const onRoad =
+      e.target === canvas &&
+      !building &&
+      (!hover || !isRealmHex(hover)) &&
+      !!roadAt(e.clientX - r2.left, e.clientY - r2.top);
+    canvas.style.cursor = onRoad ? "pointer" : "";
   }
 });
 
@@ -1571,9 +1682,21 @@ window.addEventListener("mouseup", (e) => {
   if (!d || d.moved) return;
   const r = canvas.getBoundingClientRect();
   if (e.clientX < r.left || e.clientX > r.right) return;
-  const w = screenToWorld(e.clientX - r.left, e.clientY - r.top);
+  const sx = e.clientX - r.left;
+  const sy = e.clientY - r.top;
+  const w = screenToWorld(sx, sy);
   const h = pixelToHex(w.x, w.y, hexSize());
   if (hexDistance(h, { q: 0, r: 0 }) > MAP_RADIUS) return;
+  // A road only wins where there is nothing else on the tile to click, and
+  // never while something is in hand: the build tool is a mode, and a road is
+  // not ground to put a settlement on.
+  if (!building && !settlementAt(h) && !isRealmHex(h)) {
+    const road = roadAt(sx, sy);
+    if (road) {
+      openCouncil(road.id);
+      return;
+    }
+  }
   clickHex(h);
 });
 
@@ -1688,6 +1811,7 @@ window.addEventListener("keydown", (e) => {
 function clickHex(h: { q: number; r: number }): void {
   razeArmed = null;
   razeTyped = "";
+  refoundArmed = null;
   layers = [];
   // Only empty ground places what is in hand. Clicking anything else is not a
   // placement, so the tool goes down rather than following you around the map
@@ -1708,6 +1832,7 @@ function clickHex(h: { q: number; r: number }): void {
     cottageOpen = true;
     boardOpen = false;
     rookeryOpen = false;
+    councilOpen = null;
     setBuilding(null);
     void refreshBudgets();
     render();
@@ -1717,6 +1842,7 @@ function clickHex(h: { q: number; r: number }): void {
   cottageOpen = false;
   boardOpen = false;
   rookeryOpen = false;
+  councilOpen = null;
   if (s) {
     selected = s.id;
     founding = null;
@@ -2054,9 +2180,37 @@ function runSummary(entries: Session["chat"][number][]): string {
 function renderColony(s: Settlement): string {
   const founder = s.colonyOf ? byId.get(s.colonyOf) : undefined;
   if (!founder) return "";
+  const c = councilFor(s.id);
+  const where = c?.paused
+    ? "paused, waiting for you"
+    : c?.posts.length
+      ? `${c.posts.length} post${c.posts.length === 1 ? "" : "s"}`
+      : "nothing said yet";
   return `<div class="kv"><span class="k">Colony of</span><span class="v">${esc(founder.name)}</span></div>
     <p class="muted hint">Reads <span class="mono">${esc(founder.cwd)}</span> and cannot write there —
-      not by editing, not from the shell.</p>`;
+      not by editing, not from the shell.</p>
+    <div class="kv"><span class="k">Council</span><span class="v">${esc(where)}</span></div>
+    <div class="btns"><button id="s-council">Open the council with ${esc(founder.name)}</button></div>
+    <p class="muted hint">The thread along the road between them. Clicking the road on the map opens the
+      same thing.</p>
+
+    <label>Memory</label>
+    ${
+      refoundArmed === s.id
+        ? `<p class="muted hint">This throws away ${esc(s.name)}'s conversation and starts a new one that
+             remembers ${esc(founder.name)}'s instead — everything its governor has said and been told, up
+             to now. The folder, the repository, the wall, the road and the council all stay exactly as they
+             are. What is in this panel is kept, as history. It cannot be undone, and it spends a turn
+             introducing the new governor to itself.</p>
+           <div class="btns">
+             <button class="danger" id="s-refound-go">Re-found ${esc(s.name)} as a fork</button>
+             <button id="s-refound-no">Leave it alone</button>
+           </div>`
+        : `<p class="muted hint">A colony founded from now on starts as a fork of its founder's
+             conversation, so it already knows the work. One founded before that — or one whose founder has
+             learnt something since — can be re-founded as a fresh fork.</p>
+           <div class="btns"><button id="s-refound">Re-found as a fork of ${esc(founder.name)}…</button></div>`
+    }`;
 }
 
 /**
@@ -2205,6 +2359,7 @@ function openBoard(): void {
   cottageOpen = false;
   founding = null;
   rookeryOpen = false;
+  councilOpen = null;
   boardOpen = true;
   layers = [];
   boardLedger = null;
@@ -2631,6 +2786,7 @@ function openRookery(): void {
   cottageOpen = false;
   founding = null;
   boardOpen = false;
+  councilOpen = null;
   rookeryOpen = true;
   layers = [];
   openLetter = null;
@@ -2934,11 +3090,257 @@ keep.onRookery((r) => {
   if (rookeryOpen) render();
 });
 
+// ── the council ───────────────────────────────────────────────────────────────
+//
+// The thread along a road, which is the one place in the realm where two
+// settlements talk to each other directly. You are not a relay here, you are
+// a reader — so the panel is a thread you watch, with one box to say something
+// in and, when there is a proposal, two buttons that are the only way anything
+// agreed along that road ever gets built.
+
+function openCouncil(colonyId: string): void {
+  selected = null;
+  cottageOpen = false;
+  founding = null;
+  boardOpen = false;
+  rookeryOpen = false;
+  councilOpen = colonyId;
+  proposalOpen = null;
+  layers = [];
+  setBuilding(null);
+  render();
+}
+
+/** The council for a colony, if anything has ever been said along that road. */
+const councilFor = (colonyId: string): Council | undefined =>
+  councils.councils.find((c) => c.colonyId === colonyId);
+
+/** The proposal waiting on you in this council, if there is one. */
+const waitingProposal = (c: Council | undefined): CouncilPost | undefined =>
+  c?.posts.find((p) => p.proposal?.state === "waiting");
+
+/**
+ * The line under the breadcrumb: which road this is, and what it is doing.
+ *
+ * The road is in the status rather than in the crumb because the crumb is one
+ * line and two settlement names will not fit in it — and because "Council" is
+ * what the crumb is for, the way "The rookery" is.
+ */
+function councilStatus(colony: Settlement, founder: Settlement): string {
+  const c = councilFor(colony.id);
+  const road = `${colony.name} ⇄ ${founder.name}`;
+  if (!c || !c.posts.length) return `${road} · nothing said yet`;
+  if (!c.paused) return `${road} · ${c.posts.length} post${c.posts.length === 1 ? "" : "s"}`;
+  const why =
+    c.paused.reason === "proposal" ? "a proposal for you"
+    : c.paused.reason === "asked" ? "they want you"
+    : "they have run their rounds";
+  return `${road} · paused — ${why}`;
+}
+
+/** Why it stopped, and what starts it again. Shown above the box you type in. */
+function councilPauseLine(c: Council | undefined, colony: Settlement, founder: Settlement): string {
+  if (!c?.paused) return "";
+  const why =
+    c.paused.reason === "proposal"
+      ? `They have agreed on something and put it to you. Nothing is built until you say so.`
+      : c.paused.reason === "asked"
+        ? `One of them asked for you before going on.`
+        : `They have talked for ${c.posts.length} posts without you, which is as far as a council goes by itself.`;
+  return `<div class="flag">
+      <h3>The council is paused</h3>
+      <div class="what said">${esc(why)} Nothing more reaches ${esc(colony.name)} or ${esc(founder.name)}
+        until you post here${waitingProposal(c) ? " or decide the proposal" : ""} — and what they said last
+        goes with it.</div>
+    </div>`;
+}
+
+function renderCouncilPost(p: CouncilPost, colony: Settlement, founder: Settlement): string {
+  const when = (t: number) => new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const who =
+    p.from === "settler" ? (realm.defaults.cottageName || "You")
+    : p.from === "mayor" ? `${colony.name} · mayor`
+    : `${founder.name} · governor`;
+  const held = !p.deliveredTo.length && p.from !== "settler"
+    ? `<span class="chip waiting">held — not sent yet</span>`
+    : "";
+  const asked = p.asksSettler ? `<span class="chip asking">asked for you</span>` : "";
+
+  if (!p.proposal) {
+    return `<article class="post ${p.from}${p.asksSettler ? " asking" : ""}">
+        <header><b>${esc(who)}</b> <span class="muted">${esc(when(p.at))}</span> ${held}${asked}</header>
+        <div class="md body">${markdown(p.text, p.from === "settler" ? yourMarkdown : marked)}</div>
+      </article>`;
+  }
+
+  const pr = p.proposal;
+  const chip =
+    pr.state === "waiting" ? `<span class="chip waiting">waiting for you</span>`
+    : pr.state === "approved" ? `<span class="chip">you approved it${pr.decidedAt ? ` · ${esc(when(pr.decidedAt))}` : ""}</span>`
+    : `<span class="chip">you declined it${pr.decidedAt ? ` · ${esc(when(pr.decidedAt))}` : ""}</span>`;
+  const decide =
+    pr.state !== "waiting"
+      ? pr.note ? `<div class="muted hint">You said: ${esc(pr.note)}</div>` : ""
+      : proposalOpen === p.id
+        ? `<textarea data-prop-note="${esc(p.id)}" rows="2" placeholder="A word to go with it (optional)"></textarea>
+           <div class="btns">
+             <button class="primary" data-approve="${esc(p.id)}">Approve — build it</button>
+             <button class="danger" data-decline="${esc(p.id)}">Decline</button>
+             <button data-prop-close="1">Not yet</button>
+           </div>
+           <p class="muted hint">Either answer starts the council again, and both of them are told which it was.</p>`
+        : `<div class="btns"><button class="primary" data-prop-open="${esc(p.id)}">Decide this…</button></div>`;
+  return `<article class="post proposal ${pr.state}">
+      <header><b>A proposal from ${esc(who)}</b> <span class="muted">${esc(when(p.at))}</span> ${chip}</header>
+      <div class="md body">${markdown(pr.summary, marked)}</div>
+      ${decide}
+    </article>`;
+}
+
+function renderCouncilThread(colony: Settlement, founder: Settlement): string {
+  const c = councilFor(colony.id);
+  const posts = (c?.posts ?? []).map((p) => renderCouncilPost(p, colony, founder)).join("");
+  const empty = `<div class="muted">Nothing has been said along this road yet. ${esc(colony.name)}'s mayor
+    can open a council whenever it needs something from ${esc(founder.name)} — or you can start one here, and
+    both of them will hear it.</div>`;
+  return `${councilPauseLine(c, colony, founder)}
+    <p class="muted" style="margin-top:0">${esc(colony.name)}'s mayor argues for what this colony is for;
+      ${esc(founder.name)}'s governor says whether it fits that repo. They talk straight to each other —
+      you read it, and join in whenever you like. It pauses for you every few rounds, and nothing they agree
+      is built until you approve a proposal.</p>
+    <div class="thread">${posts || empty}</div>
+    <label>Say something to both of them</label>
+    <textarea id="c-body" rows="4" placeholder="Goes to ${esc(colony.name)} and ${esc(founder.name)} at once…"></textarea>
+    <div class="btns"><button class="primary" id="c-post">Post</button></div>
+    <p class="muted hint">Your post reaches both sides' sessions, and starts the council again if it had
+      stopped. Every reply either of them makes is a turn charged to that settlement's budget.</p>`;
+}
+
+function renderCouncilPane(): void {
+  const colony = councilOpen ? byId.get(councilOpen) : null;
+  const founder = colony?.colonyOf ? byId.get(colony.colonyOf) : null;
+  if (!colony || !founder) {
+    // The road has gone — razed at one end or the other. Nothing to show.
+    councilOpen = null;
+    render();
+    return;
+  }
+  // Like the board and the rookery: keep what was being typed and where it was
+  // scrolled, since a reply from either side re-renders the whole pane.
+  const active = document.activeElement as HTMLTextAreaElement | null;
+  const typed = active && pane.contains(active) && active.id ? { id: active.id, value: active.value } : null;
+  const drafts = new Map<string, string>();
+  pane.querySelectorAll<HTMLTextAreaElement>("#c-body, textarea[data-prop-note]").forEach((t) => {
+    if (t.value) drafts.set(t.dataset.propNote ?? t.id, t.value);
+  });
+  const scrolls = new Map<string, number>();
+  pane.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => scrolls.set(el.dataset.scroll!, el.scrollTop));
+
+  pane.innerHTML = `<div class="shead">
+      <nav class="who crumbs" id="crumbs">${crumbs("Council", "", councilStatus(colony, founder))}</nav>
+    </div>
+    <div class="chatwrap">
+      <div class="chatscroll boardsheet" data-scroll="council">${renderCouncilThread(colony, founder)}</div>
+    </div>`;
+  composer.classList.add("hidden");
+  terminalBtn.classList.add("hidden");
+  hint.textContent = `the council · ${colony.name}`;
+
+  pane.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => {
+    const top = scrolls.get(el.dataset.scroll!);
+    if (top !== undefined) el.scrollTop = top;
+  });
+  pane.querySelectorAll<HTMLTextAreaElement>("#c-body, textarea[data-prop-note]").forEach((t) => {
+    const v = drafts.get(t.dataset.propNote ?? t.id);
+    if (v) t.value = v;
+  });
+  if (typed) {
+    const el = pane.querySelector<HTMLTextAreaElement>(`#${CSS.escape(typed.id)}`);
+    if (el) { el.value = typed.value; el.focus(); }
+  }
+  bindCrumbs();
+  bindCouncil(colony.id);
+}
+
+/** Send a change to the Keep. The councils come back by push; errors become a toast. */
+async function councilDo(op: CouncilOp): Promise<boolean> {
+  try {
+    councils = await keep.councilOp(op);
+    return true;
+  } catch (e) {
+    toast(String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    return false;
+  }
+}
+
+function bindCouncil(colonyId: string): void {
+  const post = async () => {
+    const box = pane.querySelector<HTMLTextAreaElement>("#c-body");
+    const text = box?.value.trim() ?? "";
+    if (!text) return;
+    if (box) box.value = "";
+    if (await councilDo({ op: "post", colonyId, text })) toast("Posted to both");
+    render();
+  };
+  pane.querySelector("#c-post")?.addEventListener("click", () => void post());
+  // Enter sends, like the chat box; Shift+Enter is a new line.
+  pane.querySelector<HTMLTextAreaElement>("#c-body")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void post(); }
+  });
+
+  pane.querySelectorAll<HTMLButtonElement>("[data-prop-open]").forEach((b) =>
+    b.addEventListener("click", () => { proposalOpen = b.dataset.propOpen!; render(); }),
+  );
+  pane.querySelector("[data-prop-close]")?.addEventListener("click", () => { proposalOpen = null; render(); });
+
+  const decide = (attr: string, approve: boolean) =>
+    pane.querySelectorAll<HTMLButtonElement>(`[${attr}]`).forEach((b) =>
+      b.addEventListener("click", async () => {
+        const postId = b.getAttribute(attr)!;
+        const note = pane.querySelector<HTMLTextAreaElement>(`[data-prop-note="${CSS.escape(postId)}"]`)?.value ?? "";
+        b.disabled = true;
+        proposalOpen = null;
+        if (await councilDo({ op: "decide", colonyId, postId, approve, note })) {
+          toast(approve ? "Approved — both have been told" : "Declined — both have been told");
+        }
+        render();
+      }),
+    );
+  decide("data-approve", true);
+  decide("data-decline", false);
+
+  // A link in a post would otherwise replace the whole app with a web page.
+  pane.querySelectorAll<HTMLAnchorElement>(".md a[href]").forEach((a) => {
+    a.addEventListener("click", (e) => {
+      e.preventDefault();
+      void keep.openExternal(a.href);
+    });
+  });
+}
+
+keep.onCouncils((c) => {
+  councils = c;
+  invalidate();
+  if (councilOpen) render();
+});
+
+keep.onFocusCouncil((colonyId) => {
+  const colony = byId.get(colonyId);
+  if (!colony) return;
+  goToSettlement(colonyId);
+  openCouncil(colonyId);
+});
+
 function render(): void {
   if (!realm) return;
   invalidate();
   const s = selected ? byId.get(selected) : null;
-  pane.classList.toggle("split", (!!s && !cottageOpen && !founding) || boardOpen || rookeryOpen);
+  pane.classList.toggle("split", (!!s && !cottageOpen && !founding) || boardOpen || rookeryOpen || !!councilOpen);
+
+  if (councilOpen) {
+    renderCouncilPane();
+    return;
+  }
 
   if (rookeryOpen) {
     renderRookeryPane();
@@ -3217,6 +3619,23 @@ function render(): void {
       void keep.setArt(s.id, art);
     });
   });
+  pane.querySelector("#s-council")?.addEventListener("click", () => openCouncil(s.id));
+  pane.querySelector("#s-refound")?.addEventListener("click", () => { refoundArmed = s.id; render(); });
+  pane.querySelector("#s-refound-no")?.addEventListener("click", () => { refoundArmed = null; render(); });
+  pane.querySelector("#s-refound-go")?.addEventListener("click", async (e) => {
+    const b = e.currentTarget as HTMLButtonElement;
+    b.disabled = true;
+    b.textContent = "Re-founding…";
+    try {
+      await keep.refoundAsFork(s.id);
+      toast(`${s.name} is a fork of ${byId.get(s.colonyOf!)?.name ?? "its founder"} now`);
+    } catch (err) {
+      toast(String((err as Error)?.message ?? err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    }
+    refoundArmed = null;
+    render();
+  });
+
   bindFlag(pane, (a) => void keep.answerFlag(s.id, a));
   const doRaze = async () => {
     await keep.raze(s.id);
@@ -3513,11 +3932,12 @@ window.addEventListener("keydown", (e) => {
     popLayer(layers.length - 1);
     return;
   }
-  if (e.key === "Escape" && !typingHere && (selected || cottageOpen || boardOpen || rookeryOpen)) {
+  if (e.key === "Escape" && !typingHere && (selected || cottageOpen || boardOpen || rookeryOpen || councilOpen)) {
     selected = null;
     cottageOpen = false;
     boardOpen = false;
     rookeryOpen = false;
+    councilOpen = null;
     render();
     return;
   }
@@ -3633,8 +4053,11 @@ keep.onSettlement((s) => {
   // Re-render when the open panel is about this settlement, when a flag goes up
   // anywhere, or when the idle pane is showing a count that just changed.
   // The list on an empty panel shows every settlement's state, so it redraws too.
-  const listShowing = !selected && !cottageOpen && !boardOpen && !rookeryOpen && !founding;
-  if (s.id === selected || s.state === "needs_you" || listShowing) render();
+  const listShowing = !selected && !cottageOpen && !boardOpen && !rookeryOpen && !councilOpen && !founding;
+  // A council's own panel is drawn from both settlements, so either of them
+  // changing redraws it — that is how the thread stays live while you watch.
+  const inOpenCouncil = !!councilOpen && (s.id === councilOpen || s.id === byId.get(councilOpen)?.colonyOf);
+  if (s.id === selected || s.state === "needs_you" || inOpenCouncil || listShowing) render();
   else if (!selected && !cottageOpen) hint.textContent = `${byId.size} settlement${byId.size === 1 ? "" : "s"}`;
 });
 /**
@@ -3645,14 +4068,24 @@ function renderSettlementList(): string {
   if (!byId.size) {
     return `<div class="empty"><p>No settlements yet. Pick a house from the build tool, then click empty ground to raise it.</p></div>${renderRealmList()}`;
   }
-  const rank = (x: Settlement) => (x.state === "needs_you" ? 0 : x.state === "working" ? 1 : x.state === "error" ? 2 : 3);
+  // A paused council wants you as much as a flag does, so it sorts with them
+  // and says so — otherwise the only sign of it is a road you may not be
+  // looking at.
+  const rank = (x: Settlement) =>
+    x.state === "needs_you" || x.councilPaused ? 0 : x.state === "working" ? 1 : x.state === "error" ? 2 : 3;
   const rows = [...byId.values()]
     .sort((a, b) => rank(a) - rank(b) || b.lastActiveAt - a.lastActiveAt)
-    .map((x) => `<button class="setrow ${x.state}" data-goto="${esc(x.id)}">
+    .map((x) => {
+      const word =
+        x.state === "needs_you" ? "needs you"
+        : x.councilPaused ? "its council needs you"
+        : x.state;
+      return `<button class="setrow ${x.councilPaused && x.state !== "needs_you" ? "needs_you" : x.state}" data-goto="${esc(x.id)}">
         <span class="dot" aria-hidden="true"></span>
         <span class="sname">${esc(x.name)}</span>
-        <span class="muted">${esc(x.kind)} · ${esc(x.state === "needs_you" ? "needs you" : x.state)}</span>
-      </button>`)
+        <span class="muted">${esc(x.kind)} · ${esc(word)}</span>
+      </button>`;
+    })
     .join("");
   return `<h2>Settlements</h2><div class="setlist">${rows}</div>${renderRealmList()}`;
 }
@@ -3705,6 +4138,7 @@ function goToCottage(): void {
   founding = null;
   boardOpen = false;
   rookeryOpen = false;
+  councilOpen = null;
   cottageOpen = true;
   layers = [];
   setBuilding(null);
@@ -3730,6 +4164,7 @@ function goToSettlement(id: string): void {
   cottageOpen = false;
   boardOpen = false;
   rookeryOpen = false;
+  councilOpen = null;
   founding = null;
   layers = [];
   // Camera units are screen pixels at the target zoom, so measure there.
@@ -3744,6 +4179,7 @@ keep.onFocusSettlement((id) => {
   cottageOpen = false;
   boardOpen = false;
   rookeryOpen = false;
+  councilOpen = null;
   founding = null;
   // Bring it into view: a flag you clicked from the Dock may be off screen.
   const s = byId.get(id)!;
@@ -3912,8 +4348,27 @@ window.addEventListener("resize", () => {
     cottageOpen = false;
     boardOpen = false;
     rookeryOpen = false;
+    councilOpen = null;
     founding = null;
     render();
+  },
+  /** Open a road's council, by the colony at the far end of it. */
+  council: (colonyId?: string) =>
+    openCouncil(colonyId ?? [...byId.values()].find((x) => x.colonyOf)?.id ?? ""),
+  /**
+   * The middle of a road, in client coordinates, so a test can aim a real
+   * click at one. Clicking the road is the way into a council, and that path
+   * cannot be checked by calling `council` above — this is what makes it
+   * checkable.
+   */
+  roadMid(colonyId?: string): { x: number; y: number } | null {
+    const colony = colonyId ? byId.get(colonyId) : [...byId.values()].find((x) => x.colonyOf);
+    const founder = colony?.colonyOf ? byId.get(colony.colonyOf) : null;
+    if (!colony || !founder) return null;
+    const line = roadLine(founder, colony, hexSize());
+    if (!line) return null;
+    const r = canvas.getBoundingClientRect();
+    return { x: r.left + (line.ax + line.bx) / 2, y: r.top + (line.ay + line.by) / 2 };
   },
   cottage() {
     selected = null;
@@ -3921,6 +4376,7 @@ window.addEventListener("resize", () => {
     cottageOpen = true;
     boardOpen = false;
     rookeryOpen = false;
+    councilOpen = null;
     void refreshBudgets();
   },
   list: () => [...byId.values()].map((s) => ({ id: s.id, name: s.name, state: s.state })),
@@ -3932,6 +4388,7 @@ window.addEventListener("resize", () => {
   foundAt(q = 3, r = 2, kind: SettlementKind = "city", art?: string) {
     selected = null;
     cottageOpen = boardOpen = rookeryOpen = false;
+    councilOpen = null;
     foundKind = kind;
     foundArt = artFor(kind, art);
     foundMode = "existing";
@@ -3982,6 +4439,7 @@ window.addEventListener("resize", () => {
   realm = await keep.getRealm();
   board = await keep.getBoard().catch(() => board);
   rookery = await keep.getRookery().catch(() => rookery);
+  councils = await keep.getCouncils().catch(() => councils);
   keep.models().then((m) => { models = m; render(); }).catch(() => {});
   keep.getAvatar().then((u) => { avatarUrl = u; loadAvatarImage(); }).catch(() => {});
   for (const s of realm.settlements) byId.set(s.id, s);

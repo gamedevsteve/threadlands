@@ -229,19 +229,41 @@ export class Supervisor {
   }
 
   /**
-   * A running governor was given its budget when it spawned, and the SDK has no
-   * way to change it mid-session. So a changed ceiling, or a reset, retires the
-   * governor once it is idle: the next thing you say respawns it with the new
-   * amount and its transcript intact.
+   * Governors whose session options are out of date, to be retired the moment
+   * they stop working.
+   *
+   * Some things can only be decided when a session spawns — its budget, which
+   * the SDK cannot change mid-session, and the set of tools it is given. When
+   * one of those changes the governor is retired once it is idle, and the next
+   * thing anybody says respawns it with the new ones and its transcript
+   * intact.
    */
-  private budgetStale = new Set<string>();
+  private stale = new Set<string>();
+
+  /**
+   * Retire this governor as soon as it is idle, because something it was
+   * given at spawn has changed.
+   *
+   * Founding a colony is the case that is not about budget: the founder gains
+   * the council's `council_reply` the moment its colony exists, and a tool
+   * set is fixed for the life of a session. It is safe to call mid-turn —
+   * which is when founding happens — because nothing is reaped until the turn
+   * is over.
+   */
+  retireWhenIdle(id: string): void {
+    const g = this.governors.get(id);
+    const s = this.settlements.get(id);
+    if (!g || !s) return;
+    if (s.state === "idle") this.reapIfStillIdle(id);
+    else this.stale.add(id);
+  }
 
   private retireForBudget(id: string): void {
     const g = this.governors.get(id);
     const s = this.settlements.get(id);
     if (!g || !s) return;
     if (s.state === "idle") this.reap(id);
-    else this.budgetStale.add(id);
+    else this.stale.add(id);
   }
 
   /** Called by a governor at the end of every turn. */
@@ -250,12 +272,12 @@ export class Supervisor {
     if (!s) return;
     if (subtype === "error_max_budget_usd") {
       s.chat.push({ role: "system", text: overBudget(s, this.ceilingOf(s)), at: Date.now() });
-      this.budgetStale.delete(id);
+      this.stale.delete(id);
       this.reapIfStillIdle(id);
       return;
     }
-    if (this.budgetStale.has(id) && s.state === "idle") {
-      this.budgetStale.delete(id);
+    if (this.stale.has(id) && s.state === "idle") {
+      this.stale.delete(id);
       this.reapIfStillIdle(id);
     }
   }
@@ -266,6 +288,32 @@ export class Supervisor {
     setTimeout(() => {
       if (this.settlements.get(id)?.state === "idle") this.reap(id);
     }, 0);
+  }
+
+  /**
+   * Make this settlement's next spawn a **fork** of another session rather
+   * than a conversation of its own.
+   *
+   * Used twice: when a colony is founded, and when one is re-founded as a
+   * fork by hand. Any live session is reaped first — session options are
+   * fixed once the process is running, so the fork can only happen at the
+   * next spawn, which is the next thing anyone says to it.
+   *
+   * `baselineCostUsd` is what the conversation being forked had already cost.
+   * The SDK's running total comes across with the conversation, so without it
+   * the fork's first turn would be charged the founder's whole history. See
+   * `Governor`'s constructor.
+   */
+  forkFrom(id: string, fromSessionId: string, baselineCostUsd: number): void {
+    const s = this.settlements.get(id);
+    if (!s) return;
+    this.reap(id);
+    s.sessionId = null;
+    s.forkFrom = fromSessionId;
+    s.costUsd = baselineCostUsd;
+    s.state = "idle";
+    s.error = null;
+    this.emit(s);
   }
 
   /** Null follows the realm default. */
@@ -306,7 +354,7 @@ export class Supervisor {
 
   /** Reap: kill the process, keep the sessionId. The settlement goes dormant. */
   reap(id: string): void {
-    this.budgetStale.delete(id);
+    this.stale.delete(id);
     const g = this.governors.get(id);
     if (!g) return;
     g.stop();
@@ -449,7 +497,12 @@ export class Governor<S extends Session = Session> {
     private readonly onSpend: (deltaUsd: number) => void,
     private readonly extras: GovernorExtras = {},
   ) {
-    this.lastTotal = s.sessionId ? s.costUsd : 0;
+    // A fork inherits the conversation it was forked from, and the SDK's
+    // total_cost_usd comes with it: the first result reports what the founder
+    // had spent plus this turn. The Keep writes the founder's total onto the
+    // colony at fork time, so measuring from it leaves only the turn's own
+    // spend. See `Supervisor.forkFrom`.
+    this.lastTotal = s.sessionId || s.forkFrom ? s.costUsd : 0;
   }
 
   /** The one line the flag shows. Board tools need their own; see the warden. */
@@ -563,7 +616,20 @@ export class Governor<S extends Session = Session> {
       prompt: this.input.stream,
       options: {
         cwd: this.s.cwd,
-        ...(this.s.sessionId ? { resume: this.s.sessionId } : {}),
+        // Its own conversation if it has one; otherwise a fork of another
+        // session, if it was founded as one. `forkSession` leaves the
+        // conversation it forks from untouched and gives this one a new id,
+        // which arrives on the first result.
+        //
+        // Nothing has to be done about the conversation living under another
+        // folder: Claude Code files them per folder, but a resume is found by
+        // session id wherever it sits. `spike/fork.ts` proves that, and would
+        // notice if it stopped being true.
+        ...(this.s.sessionId
+          ? { resume: this.s.sessionId }
+          : this.s.forkFrom
+            ? { resume: this.s.forkFrom, forkSession: true }
+            : {}),
         canUseTool: this.canUseTool,
         permissionMode: this.mode,
         ...(this.executable ? { pathToClaudeCodeExecutable: this.executable } : {}),
@@ -617,7 +683,7 @@ export class Governor<S extends Session = Session> {
    * loop, because by then there is no id left to resume from.
    */
   private restartFresh(message: string): boolean {
-    if (!this.s.sessionId) return false;
+    if (!this.s.sessionId && !this.s.forkFrom) return false;
     if (!/no conversation found/i.test(message)) return false;
 
     const again = this.unanswered;
@@ -627,13 +693,20 @@ export class Governor<S extends Session = Session> {
     this.input.close();
     this.input = createInputStream();
     this.s.sessionId = null;
+    // A fork that cannot find what it was forking from is a fresh session
+    // too, and must not be tried a second time.
+    const wasFork = !!this.s.forkFrom;
+    this.s.forkFrom = null;
     this.s.flag = null;
     // A new conversation's total starts at zero, and so must what we measure
     // its spend against — otherwise the first turn would look free.
     this.lastTotal = 0;
+    this.s.costUsd = 0;
     this.s.chat.push({
       role: "system",
-      text: "The old conversation was gone, so this is a fresh one. Earlier messages here are history only.",
+      text: wasFork
+        ? "The conversation this was to be forked from was gone, so this is a fresh one, with none of it."
+        : "The old conversation was gone, so this is a fresh one. Earlier messages here are history only.",
       at: Date.now(),
     });
     this.s.state = again.length ? "working" : "idle";
@@ -666,6 +739,9 @@ export class Governor<S extends Session = Session> {
       case "result": {
         // The session id is re-emitted every turn; the latest result is truth.
         s.sessionId = msg.session_id;
+        // The fork has an id of its own now; forking again would start the
+        // founder's conversation over.
+        s.forkFrom = null;
         if (typeof msg.total_cost_usd === "number") {
           this.onSpend(Math.max(0, msg.total_cost_usd - this.lastTotal));
           this.lastTotal = msg.total_cost_usd;
@@ -691,7 +767,10 @@ export class Governor<S extends Session = Session> {
         if (msg.subtype === "init") {
           // The session started, so whatever is in its stream has arrived.
           this.unanswered = [];
-          if (!s.sessionId) s.sessionId = msg.session_id;
+          if (!s.sessionId) {
+            s.sessionId = msg.session_id;
+            s.forkFrom = null;
+          }
         }
         break;
       default:

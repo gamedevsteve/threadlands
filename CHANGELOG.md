@@ -13,6 +13,49 @@ and versions follow [semver](https://semver.org/) — loosely, while below 1.0.
 
 ### Added
 
+- **A colony is forked out of its founder.** `found_colony` now starts the
+  colony's session as a fork of the conversation the founder was having when it
+  called the tool — the same thread, continued under an id of its own, with the
+  brief on top of it. A brief is a summary written by someone who was in the
+  room for a settlement that was not; forked, none of what makes the work make
+  sense has to be written down. The founder's own conversation is untouched.
+  The fork's meter starts at the founder's total, since the SDK's running cost
+  comes across with the thread, so only the colony's own turns are charged to
+  it. The first thing the fork reads is a line telling it that it is not the
+  founder any more, in a folder it cannot write to. `npm run fork` proves all
+  of it, and settled the question everyone asks: conversations are filed per
+  folder under `~/.claude/projects`, but a resume is found by **session id
+  wherever it sits**, so forking across folders needs no copying and no code.
+- **Mayors and councils.** A colony's governor is its mayor, and it argues for
+  what the colony is for and the task you gave it; the founder's governor says
+  whether that fits its repo, breaks anything, or is a risk. They now have that
+  argument **directly**, in a council — the thread along the road between them,
+  one per colony, in `councils.json` beside the board and the rookery. Click
+  the road and it opens in the panel, live. It is the only place in the realm
+  where one settlement's words reach another's session without you carrying
+  them. `council_say` for the mayor, `council_reply` for the founder's governor,
+  `council_propose` for either. A council is opened by the colony or by you,
+  never from the founder's end.
+- **A council pauses, and that is what makes it safe.** Six exchanges without
+  you, or either side setting `asks_settler`, or a proposal, and it stops:
+  nothing more is delivered, the post that stopped it is held rather than sent,
+  and the tools refuse until you say something. Your post — which goes to both
+  sides at once — or your decision on a proposal starts it again, and what was
+  held goes with it, so a limit ends a conversation rather than losing its last
+  word. Nothing agreed in a council is ever built: that takes a proposal, and a
+  proposal takes your approval. Council turns are charged to each settlement's
+  budget like any other, which is the other reason for the limit.
+- **A flag on the road.** A paused council raises the flag on the road itself
+  and on the mayor's city, and sends the same notification a settlement does,
+  so a road off the edge of the screen can still ask for you. It is not a
+  permission flag — nothing is parked on it and both sessions stay idle, so the
+  reaper still takes them.
+- **Re-found as a fork**, in a colony's details. Replaces its session with a
+  fresh fork of its founder's, for the colonies founded before forking existed
+  and for one whose founder has since learnt something. The folder, the
+  repository, the wall, the road and the council all stay as they are. It asks
+  first, every time, and never happens by itself. Existing colonies are not
+  migrated: they keep their own conversation until you do this.
 - **A settlement can found a colony.** `found_colony` gives a governor a new
   settlement in a new folder with a git repository of its own — for work that
   is really a separate project, a package or a library, rather than more of

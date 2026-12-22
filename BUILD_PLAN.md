@@ -1300,13 +1300,15 @@ Written down so they stop being tempting.
 - Terrain variety
 - Multiple realms
 - Turns or any time simulation
-- Settlements talking to each other, directly or unattended
+- Settlements talking to each other, directly or unattended — *directly was built, for one
+  pair; unattended was not. See below.*
 - A postmaster agent triaging the queue
 - Version or dependency resolution
 - Non-Claude providers
 - Worker sprites on the map
 - Anything multiplayer
-- Settlers — forking a session onto an adjacent hex
+- Settlers — forking a session onto an adjacent hex — *forking was built, as the way a colony
+  gets its founder's memory. See below.*
 
 Two of those were meant to be deliberate half-measures rather than deferrals. **Non-Claude
 providers**: the driver seam goes in at Phase 1, the second driver does not. **Worker
@@ -1328,13 +1330,38 @@ screenshot rather than a day's work. Two settlements sharing a `cwd` already cov
 unrelated threads on one repo. If forking becomes a habit, this comes back cheaply — nothing
 else is shaped around its absence.
 
+**Forking was built, and the reasoning above is why it does not look like settlers.** A colony
+is started as a fork of the conversation its founder was having when it called `found_colony`.
+That is not a branch tried on an adjacent hex and thrown away; it is the only way a colony can
+arrive knowing *why* it exists. A brief is a summary written by someone who was there, for a
+settlement that was not, and the mayor on the far end of a council has to argue from the same
+ground the founder argued from. So the fork is not the feature — the colony is, and the fork is
+how it gets its memory. `spike/fork.ts` is the proof, and it corrected the one thing everybody
+assumes about this: conversations are filed per folder under `~/.claude/projects`, but a resume
+is found by **session id wherever it sits**, so forking across folders needs no copying and
+Threadlands ships no code for it.
+
 Roads between cities came off this list — they turned out to be a view of real permission
 state (§5, Folder scope) rather than decoration.
 
-**Settlements talking to each other** stays on it, with one carve-out. Messengers (§5) are not
-that: both ends talk only to the hub, every dispatch stops at the cottage, and there is exactly
-one message type going one direction. Direct or unattended exchange between settlements remains
-cut, and the day a messenger becomes a free-form channel is the day this bullet was right.
+**Settlements talking to each other** came off this list, and it is worth being exact about
+which half. Messengers (§5) never were it: both ends talk only to the hub, every dispatch stops
+at the cottage, and there is one message type going one direction. The rookery is the same —
+every letter waits for the settler and only his forward delivers one.
+
+A **council** is the real exception. Along the road between a colony and its founder, a post
+goes straight into the other side's session, and that is *directly* talking, exactly as this
+bullet meant it. It was allowed for one pair and one argument: a colony and the settlement it
+was forked out of, arguing about what the colony needs from the founder's repo. Making the
+settler relay that round by round is making him a courier for a conversation he can simply
+read.
+
+**Unattended** is the half that stayed cut, and it is what makes the rest safe. A council runs
+for six exchanges and then stops; either side can stop it sooner; a proposal stops it at once.
+While it is paused nothing is delivered and the tools refuse, and only the settler starts it
+again. Nothing agreed in a council is ever built on — that takes a proposal, and a proposal
+takes his word. So two settlements talk, and the pair is still on a leash the length of six
+posts. The day a council runs without a pause is the day this bullet was right after all.
 
 Several of these are good ideas. All of them are better ideas once the thing is replacing
 your terminals every day, and most will look different by then.

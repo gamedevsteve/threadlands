@@ -138,6 +138,32 @@ rather than believing what the governor says about it. It also runs a plain
 tools is in the wrong place. **It spends real tokens** (about $0.27) and
 reaches the network.
 
+```bash
+npm run fork
+```
+
+Proves what a colony is made of. A founder is told something written down
+nowhere; its conversation is shown to be filed under its own folder and
+nowhere near the colony's; the colony is then forked from it and asked to
+recall the thing. It also checks that the fork is a fork — its own session id,
+the founder's conversation untouched and none the wiser — that the spend it
+inherited is not charged to it, and that the wall is still up. **It spends real
+tokens** (about $0.10).
+
+```bash
+npm run council
+```
+
+Puts a colony's mayor and its founder's governor either side of a road and
+lets them argue. It counts the round limit with no sessions at all first, then
+checks the things only live sessions can show: that a council is opened by the
+colony and never from the other end, that a post is delivered into the other
+side's session marked as the council's and not the settler's, that the pair
+stop by themselves and raise the flag, that neither can talk round a pause,
+that the settler's post reaches both and carries the held word with it, and
+that a proposal waits for him and both sides are told which way he went. **It
+spends real tokens** (about $0.30) — every post in a council is a turn.
+
 `npm run usage` prints what the signed-in account has left, without spending
 anything.
 
@@ -149,6 +175,11 @@ src/main/        the Keep — owns every session; the renderer never sees the SD
   board.ts       the bounty board, in board.json beside the realm
   warden.ts      the board's own Claude, and the board tools it works through
   boardtools.ts  the board as a governor sees it: read it, report one fixed
+  council.ts     a colony and its founder arguing, and where it has to stop
+  counciltools.ts the three council tools, and which side of a road gets which
+  colonytools.ts founding a colony, and the wall that is built around one
+  rookery.ts     letters, and the threads they turn into
+  rookerytools.ts the rookery as a governor sees it
   realm.ts       the realm file in userData
   usage.ts       the free budget probe behind the cottage panel
   selftest.ts    the end-to-end check
@@ -358,6 +389,85 @@ A colony is also a line in the founding form, **Colony of**, for one you start
 yourself. Razing a founder leaves its colonies standing: the road goes, and so
 does the wall, at the colony's next spawn.
 
+### A colony remembers being its founder
+
+A colony starts as a **fork** of the conversation its founder was having when
+it founded one. Not a copy of the folder — a copy of the thread: the colony's
+first session is the founder's session up to that moment, continued under an
+id of its own, and the brief arrives on top of it.
+
+That is the difference between a package that has read the consumer and one
+that was there when the consumer decided what it needed. A brief is a summary
+written by someone who was in the room, for a settlement that was not, and
+summaries lose exactly the part worth keeping — what was tried, what the
+settler said about it, why the obvious answer is wrong. Forked, none of that
+has to be written down.
+
+The founder's own conversation is untouched by it, and so is its session id.
+The fork's meter starts at the founder's total, because the SDK's running cost
+comes across with the conversation, so only the colony's own turns are charged
+to it — the number under **Spent, this conversation** is the whole thread's,
+which is honest, since the whole thread is what it is.
+
+The first thing the fork reads is a line telling it that it is not the founder
+any more. Without that it would carry on as the founder, in a folder it cannot
+write to.
+
+A colony founded before any of this keeps its own conversation; nothing is
+migrated. Its details panel has **Re-found as a fork**, which throws its
+session away and starts a fresh fork of the founder's — the folder, the
+repository, the wall, the road and the council all stay as they are. It asks
+first, every time, and it is never done automatically.
+
+`npm run fork` is the proof. It also settled the thing everyone assumes about
+this: conversations are filed per folder under `~/.claude/projects`, but a
+resume is found by **session id wherever it sits**, so forking into another
+folder needs no copying and Threadlands ships no code for it.
+
+### Mayors and councils
+
+A colony's governor is its **mayor**, and it has an argument to have with the
+settlement that founded it — the same argument, over and over. The mayor
+argues for what this colony is for and the task you gave it. The founder's
+governor reviews: whether what the mayor wants fits its repo's patterns,
+breaks anything, or is a security risk. Relaying that round by round makes you
+a courier for a conversation you could simply read.
+
+So they talk directly. A **council** is the thread along the road between
+them, one per colony, kept in `councils.json` beside the board and the
+rookery. **Click the road** and it opens in the panel, live. It is the only
+place in the realm where one settlement's words land in another's session
+without you putting them there.
+
+| Tool | Who has it | What it does |
+|---|---|---|
+| `council_say` | the mayor | Opens a council, or adds to one. |
+| `council_reply` | the founder's governor | Answers one. It cannot open one. |
+| `council_propose` | either | What they have agreed to build. |
+
+A council is opened by the colony or by you, never from the founder's end: a
+governor that tries is told so by name and sent to the rookery instead.
+
+**It pauses, and the pause is the whole safety mechanism.** After six
+exchanges without you, or the moment either side sets `asks_settler`, or the
+moment a proposal is posted, the council stops. Nothing more is delivered —
+the post that stopped it is held rather than sent — and the tools refuse until
+you say something. Your post, or your decision on a proposal, starts it again,
+and what was held goes with it, so a limit ends a conversation rather than
+losing its last word. What you post goes to both sides at once.
+
+A pause raises a flag **on the road and on the mayor's city**, and sends the
+same notification a settlement does, because the road may be nowhere near
+where you are looking. It is not a permission flag: nothing is parked on it
+and both sessions are genuinely idle, so the reaper still takes them.
+
+**Nothing agreed in a council is a decision.** `council_propose` is how the
+two say they have stopped arguing; it waits for you, and neither side builds
+any of it until you approve. Either answer is delivered to both.
+
+Council turns are charged to each settlement's budget like any other, which is
+the other reason for the round limit: six exchanges is twelve turns.
+
 ### Notifications
 
 A settlement — and the warden — raises a system notification when it **needs
@@ -426,6 +536,12 @@ Libraries, trade routes you declare by hand, many workers per settlement, and
 per-settlement accounts beyond the default profile. The map, the Keep, the flag,
 the reaper, the cottage, the bounty board — the warden, a governor's reading of
 it, and closing — the rookery, and colonies with the wall around them are all
-done. Walls exist now, but only the one kind: a colony against its founder.
-There is still no way to grant one settlement a folder without founding it. The
-Guildhall is planned and not built. See `BUILD_PLAN.md` phases 5 and 6.
+done, and so are forking a colony out of its founder and the council between
+the two. Walls exist now, but only the one kind: a colony against its founder.
+There is still no way to grant one settlement a folder without founding it.
+
+Councils are the one place two settlements talk directly, and only for that one
+pair: a colony and its founder. There is no council between any other two
+settlements, no way to open one from the founder's end, and no way for a
+council to run past six exchanges without you. The Guildhall is planned and not
+built. See `BUILD_PLAN.md` phases 5 and 6.

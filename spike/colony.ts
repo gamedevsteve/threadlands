@@ -140,7 +140,13 @@ const colonies = new GovernorColonies(
     });
     settlements.set(made.id, made);
     founded.push(made);
-    await sup.send(made.id, colonyBrief(from, made, plan.brief));
+    // Founded the way the Keep founds one, fork and all, so this spike is
+    // exercising the real path rather than one that looks like it. What the
+    // fork itself carries is `npm run fork`'s business; what matters here is
+    // that a colony founded this way still comes up behind the wall.
+    const forked = !!from.sessionId;
+    if (from.sessionId) sup.forkFrom(made.id, from.sessionId, from.costUsd);
+    await sup.send(made.id, colonyBrief(from, made, plan.brief, forked));
     return made;
   },
 );
@@ -286,6 +292,8 @@ try {
     check(made.colonyOf === founder.id, `recorded as a colony of ${founder.name}`);
     const first = made.chat.find((e) => e.role === "you")?.text ?? "";
     check(/colony of/i.test(first) && first.includes(founderCwd), "and told what it is and what it may read");
+    check(/forked out of it/i.test(first), "and that it was forked out of the founder's conversation");
+    check(!!made.sessionId && made.sessionId !== founder.sessionId, "with a session of its own, not the founder's");
     await settle(() => made.state, made.name);
     check(existsSync(join(made.cwd, "README.md")), "it went to work on the brief it was given");
   }

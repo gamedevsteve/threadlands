@@ -140,6 +140,17 @@ export type Session = {
   state: SettlementState;
   /** Null until the first turn completes; needed to resume after a reap. */
   sessionId: string | null;
+  /**
+   * A session id to **fork** from the next time this one spawns, instead of
+   * starting a conversation of its own.
+   *
+   * A colony is founded as a fork of the settlement that founded it, so its
+   * mayor arrives already knowing the work rather than reading a brief about
+   * it. Set once, at founding or when the colony is re-founded by hand; the
+   * first turn replaces it with a `sessionId` of the fork's own and it is
+   * never used again. See `fork.ts`, and `Governor.start`.
+   */
+  forkFrom?: string | null;
   flag: PendingFlag | null;
   chat: ChatEntry[];
   /** Cumulative, from modelUsage on each result. */
@@ -182,6 +193,17 @@ export type Settlement = Session & {
    * back to null rather than taking the colony with it.
    */
   colonyOf?: string | null;
+  /**
+   * The council between this colony and its founder is waiting on you.
+   *
+   * Only a colony ever carries it — a council is a colony and its founder, and
+   * the colony is the side the road runs from — and it is the whole of what
+   * the map needs to raise a flag on the road and on the mayor's city. It is
+   * not a `flag`: no tool call is parked on it, and the session underneath is
+   * genuinely idle, so making it `needs_you` would be a lie the reaper would
+   * also believe. See `council.ts`.
+   */
+  councilPaused?: boolean;
 };
 
 /**
@@ -327,6 +349,17 @@ export type Api = {
   wardenSetBudget(usd: number | null): Promise<void>;
   /** A notification about the warden was clicked: open the board. */
   onFocusBoard(cb: () => void): void;
+  getCouncils(): Promise<Councils>;
+  /** Post in a council, or decide a proposal. Either starts a paused one again. */
+  councilOp(op: CouncilOp): Promise<Councils>;
+  onCouncils(cb: (c: Councils) => void): void;
+  /** A notification about a paused council was clicked: open that road's thread. */
+  onFocusCouncil(cb: (colonyId: string) => void): void;
+  /**
+   * Replace a colony's session with a fresh fork of its founder's. Only ever
+   * from the colony's own panel, and only after you have said yes.
+   */
+  refoundAsFork(id: string): Promise<Settlement>;
 };
 
 // ── the bounty board ──────────────────────────────────────────────────────────
@@ -467,3 +500,94 @@ export type RookeryOp =
   | { op: "setStatus"; letterId: string; postId: string; status: "kept" | "binned" | "waiting" }
   | { op: "rename"; letterId: string; title: string }
   | { op: "deleteLetter"; letterId: string };
+
+// ── the council ───────────────────────────────────────────────────────────────
+
+/**
+ * A council: the thread along the road between a colony and its founder.
+ *
+ * The rookery is the slow way between two settlements — every letter waits for
+ * you, and only your forward delivers one. A council is the fast way, and it
+ * exists because a colony and its founder have one argument to have over and
+ * over: the **mayor** of the colony argues for its mission and the task it was
+ * given, and the **governor** of the founder says whether what the mayor wants
+ * fits the repo it would land in, breaks something, or is a risk. Making the
+ * settler carry every round of that by hand is making him a courier.
+ *
+ * So the two talk directly, and the settler watches rather than relays. What
+ * keeps that safe is not a gate on each post but a **pause**: a council runs
+ * for a fixed number of rounds and then stops and waits for him, and either
+ * side can stop it sooner. Nothing is built on the strength of a council
+ * alone — that takes a proposal, and a proposal takes the settler's word.
+ */
+export type CouncilSide = "mayor" | "governor" | "settler";
+
+/** A proposal: what the two agreed on, waiting for you before either builds it. */
+export type CouncilProposal = {
+  summary: string;
+  state: "waiting" | "approved" | "declined";
+  decidedAt: number | null;
+  /** Your word when you decided, shown in the thread and sent to both. */
+  note: string | null;
+};
+
+export type CouncilPost = {
+  id: string;
+  at: number;
+  from: CouncilSide;
+  /** Who wrote it: the colony for a mayor, the founder for a governor, null for you. */
+  settlementId: string | null;
+  text: string;
+  /**
+   * This side wants you before the council goes on. It pauses the council: the
+   * post is not delivered, and nothing else is, until you say something.
+   */
+  asksSettler: boolean;
+  /** Set when this post is a proposal rather than an argument. */
+  proposal: CouncilProposal | null;
+  /**
+   * The settlements this post has actually been delivered to.
+   *
+   * A post written while the council is running goes straight to the other
+   * side. One that pauses the council is held, and goes when you resume it, so
+   * a round limit stops the conversation rather than losing its last word.
+   */
+  deliveredTo: string[];
+};
+
+/** Why a council stopped, and nothing more is being delivered. */
+export type CouncilPause = {
+  reason: "rounds" | "asked" | "proposal";
+  at: number;
+  /** The post that caused it. */
+  postId: string;
+};
+
+export type Council = {
+  /** The colony, whose governor is the mayor. One council per colony. */
+  colonyId: string;
+  /** The settlement that founded it, whose governor reviews. */
+  founderId: string;
+  posts: CouncilPost[];
+  /** Null while it is running. */
+  paused: CouncilPause | null;
+  createdAt: number;
+};
+
+export type Councils = { councils: Council[] };
+
+/**
+ * How many posts a council may carry without you.
+ *
+ * Counted from the last thing you said, both sides together, so "six
+ * back-and-forths" is twelve posts. It is the cost ceiling as much as the
+ * safety one: every post is a turn at a real session, charged to that
+ * settlement's budget like any other.
+ */
+export const COUNCIL_ROUNDS = 6;
+export const COUNCIL_POSTS_PER_ROUND = 2;
+
+/** What you can do in a council by hand. */
+export type CouncilOp =
+  | { op: "post"; colonyId: string; text: string }
+  | { op: "decide"; colonyId: string; postId: string; approve: boolean; note: string };

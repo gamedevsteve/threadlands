@@ -310,7 +310,13 @@
   }
   .shead .who { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
   .shead .who b { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .shead .who span { font-size: 11px; white-space: nowrap; }
+  /* The status beside the crumb gives way before the crumb does: a long one —
+     a council names both ends of its road — would otherwise squeeze the name
+     of the thing you are looking at down to a letter and an ellipsis. The
+     crumb takes what it needs and the status takes the rest; the cap is what
+     stops a very long settlement name leaving no status at all. */
+  .shead .who span { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .shead .who .crumb:last-of-type { flex: none; max-width: 70%; }
   /* The breadcrumb. Earlier crumbs are links back; the last is where you are. */
   .crumbs .crumb {
     border: 0; background: none; padding: 0; font: inherit; color: var(--dim);
@@ -449,6 +455,18 @@
   /* A governor wants an answer. Marked, never louder than waiting itself. */
   .chip.asking { background: rgba(138, 100, 16, .18); color: var(--accent); }
   .post.asking { border-left: 3px solid var(--accent); }
+  /* The council. Two sides and you: the mayor's posts sit left, the founder's
+     governor's right of them, and yours read like your own chat bubbles, so a
+     thread can be followed by shape before a word of it is read. */
+  .post.settler { background: rgba(138, 100, 16, .12); }
+  .post.mayor { background: rgba(61, 122, 92, .1); border-color: rgba(61, 122, 92, .3); margin-right: 16px; }
+  .post.governor { background: rgba(70, 96, 128, .1); border-color: rgba(70, 96, 128, .32); margin-left: 16px; }
+  /* A proposal is the one thing in a council that is a decision, so it is the
+     one thing that does not look like talk. */
+  .post.proposal { background: rgba(255, 250, 238, .85); border: 2px solid rgba(94, 72, 38, .34); margin: 2px 0; }
+  .post.proposal.waiting { border-color: var(--flag); box-shadow: 0 0 0 3px rgba(163, 58, 34, .14); }
+  .post.proposal.declined { opacity: .7; }
+  .post.proposal textarea { width: 100%; margin-top: 6px; }
   .letterrow.asking .bid { color: var(--accent); }
   .checkrow { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; font-size: 12px; }
   .checkrow input { margin: 0; accent-color: var(--accent); }

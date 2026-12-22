@@ -54,6 +54,12 @@ contextBridge.exposeInMainWorld("keep", {
   wardenSetModel: (model: string | null) => ipcRenderer.invoke("wardenSetModel", model),
   wardenSetBudget: (usd: number | null) => ipcRenderer.invoke("wardenSetBudget", usd),
   onFocusBoard: (cb: () => void) => ipcRenderer.on("focusBoard", () => cb()),
+  getCouncils: () => ipcRenderer.invoke("getCouncils"),
+  councilOp: (op: unknown) => ipcRenderer.invoke("councilOp", op),
+  onCouncils: (cb: (c: unknown) => void) => ipcRenderer.on("councils", (_e, c: unknown) => cb(c)),
+  onFocusCouncil: (cb: (colonyId: string) => void) =>
+    ipcRenderer.on("focusCouncil", (_e, id: string) => cb(id)),
+  refoundAsFork: (id: string) => ipcRenderer.invoke("refoundAsFork", id),
   onFocusSettlement: (cb: (id: string) => void) =>
     ipcRenderer.on("focusSettlement", (_e, id: string) => cb(id)),
 });

@@ -76,6 +76,13 @@ export class RealmStore {
         s.windowResetsAt ??= null;
         // Not a colony, which is what a settlement founded before colonies is.
         s.colonyOf ??= null;
+        // A fork that was never taken is not pending: a settlement that was
+        // about to fork when the app closed has no conversation to resume, so
+        // leaving the id would fork the founder again days later.
+        s.forkFrom = null;
+        // Put back from the councils on load, by syncCouncilFlags, since the
+        // councils are the record and this is only how the map draws them.
+        s.councilPaused = false;
         delete (s as { budgetResetAtUsd?: number }).budgetResetAtUsd;
         // Founded before houses existed, or wearing one that no longer suits
         // its kind: artFor settles it either way.

@@ -10,18 +10,23 @@ import { fileURLToPath } from "node:url";
 import { RealmStore } from "./realm.js";
 import { BoardStore } from "./board.js";
 import { RookeryStore } from "./rookery.js";
+import { CouncilStore, delivery as councilDelivery } from "./council.js";
 import { asHtml, asMarkdown, fileName, plainHtml, toPdf, writePlain } from "./share.js";
 import type { ShareFormat } from "./share.js";
 import { Supervisor, mergeExtras } from "./supervisor.js";
 import { Warden } from "./warden.js";
 import { GovernorBoard } from "./boardtools.js";
 import { GovernorRookery } from "./rookerytools.js";
-import { GovernorColonies, colonyBrief } from "./colonytools.js";
+import { GovernorColonies, colonyBrief, refoundBrief } from "./colonytools.js";
+import { GovernorCouncil } from "./counciltools.js";
 import { saveAttachment } from "./attachments.js";
 import { probeAccount } from "./usage.js";
 import { listModels } from "./models.js";
 import { BOUNTY_OFFSET, HEX_DIRECTIONS, MAP_RADIUS, ROOKERY_OFFSET, artFor, hexAway, hexKey, hexPlus } from "../shared/types.js";
 import type {
+  Council,
+  CouncilOp,
+  CouncilPost,
   RookeryOp,
   BoardOp,
   AccountBudget,
@@ -84,6 +89,7 @@ let store: RealmStore;
 let sup: Supervisor;
 let board: BoardStore;
 let rookery: RookeryStore;
+let council: CouncilStore;
 let warden: Warden;
 
 /** When each account's usage session resets, from the cottage's probe. */
@@ -254,6 +260,103 @@ app.whenReady().then(() => {
   const pushRookery = () => win?.webContents.send("rookery", rookery.rookery);
 
   /**
+   * The councils: one thread per colony, along the road to its founder.
+   *
+   * Beside the board and the rookery rather than in realm.json, for the same
+   * reason — a council turn must never be able to cost a settlement its
+   * session id.
+   */
+  council = new CouncilStore(store.dir);
+  const pushCouncils = () => win?.webContents.send("councils", council.councils);
+
+  /**
+   * Raise or lower the flag on every road, from the councils as they stand.
+   *
+   * A paused council is the only thing on the map that wants you and is not a
+   * permission flag, so it is marked on the colony — the end of the road the
+   * mayor sits at — and the map draws it there and over the road itself. The
+   * session underneath is idle and must stay idle: making it `needs_you`
+   * would stop the reaper from ever taking it.
+   */
+  const syncCouncilFlags = (): void => {
+    const paused = council.pausedColonies();
+    let moved = false;
+    for (const s of store.settlements.values()) {
+      // A razed founder takes the road with it, and a flag on a road nobody
+      // can see is worse than no flag: `colonyOf` is what says there is one.
+      const want = paused.has(s.id) && !!s.colonyOf;
+      if (!!s.councilPaused === want) continue;
+      s.councilPaused = want;
+      moved = true;
+      emit(s);
+    }
+    if (moved) store.save();
+  };
+
+  /**
+   * Hand each side of a council whatever it has not heard.
+   *
+   * This is the one place in the realm where a settlement is woken by
+   * something other than the settler, which is why everything about a council
+   * is built to stop: a paused council delivers nothing, and only the settler
+   * starts it again. A post is marked delivered before it is sent — see
+   * `takeUndelivered` — so a send that fails is lost once rather than
+   * repeated into both sessions on the next post.
+   */
+  const deliverCouncil = async (c: Council): Promise<void> => {
+    const colony = store.settlements.get(c.colonyId);
+    const founder = store.settlements.get(c.founderId);
+    if (!colony || !founder) return;
+    const pair = { colony, founder };
+    const settler = store.defaults.cottageName || "The settler";
+    for (const [to, side] of [[colony, "mayor"], [founder, "governor"]] as const) {
+      const posts = council.takeUndelivered(c, to.id);
+      if (!posts.length) continue;
+      await sup.send(to.id, councilDelivery(c, posts, side, pair, settler));
+    }
+    pushCouncils();
+  };
+
+  /**
+   * A council has stopped and is waiting for you: flag the road, and say so
+   * out loud. The same notification a settlement raises for a flag, because
+   * it is the same thing — a road you cannot see from here wants an answer.
+   */
+  const councilStopped = (c: Council, post: CouncilPost): void => {
+    syncCouncilFlags();
+    pushCouncils();
+    const colony = store.settlements.get(c.colonyId);
+    const founder = store.settlements.get(c.founderId);
+    if (!colony) return;
+    const why =
+      post.proposal ? "They have a proposal for you."
+      : post.asksSettler ? "They are asking for you."
+      : "They have talked it out without you.";
+    notify(`${colony.name} ⇄ ${founder?.name ?? "its founder"}`, `${why} The council is paused.`, () =>
+      win?.webContents.send("focusCouncil", colony.id),
+    );
+  };
+
+  /**
+   * A governor's seat in the council: `council_say` for a colony's mayor,
+   * `council_reply` for the governor of the settlement that founded it, and
+   * `council_propose` for either. A settlement with no colony and no founder
+   * is given none of them — there is no road for it to speak along.
+   */
+  const governorCouncil = new GovernorCouncil(
+    council,
+    () => pushCouncils(),
+    (id) => store.settlements.get(id),
+    () => [...store.settlements.values()],
+    (c) => deliverCouncil(c),
+    (c, post) => councilStopped(c, post),
+  );
+
+  // A council that was paused when the app closed is still paused, so the
+  // flags go back up before the map ever asks for the realm.
+  syncCouncilFlags();
+
+  /**
    * A governor's window onto the board. Read-only, apart from reporting a
    * bounty fixed and proposing one — both go to the warden, which raises the
    * close flag or posts the bounty.
@@ -303,15 +406,65 @@ app.whenReady().then(() => {
     () => store.defaults.permissionMode,
     claudeExecutable(),
     (profileId) => sessionResetsAt.get(profileId) ?? null,
-    // All three, merged: no set of tools may be lost to another. The colony's
+    // All four, merged: no set of tools may be lost to another. The colony's
     // is last because it is the only one that brings session options of its
     // own — the wall — and nothing above it sets any.
-    (s) => mergeExtras(governorBoard.extrasFor(s), governorRookery.extrasFor(s), governorColonies.extrasFor(s)),
+    (s) =>
+      mergeExtras(
+        governorBoard.extrasFor(s),
+        governorRookery.extrasFor(s),
+        governorCouncil.extrasFor(s),
+        governorColonies.extrasFor(s),
+      ),
   );
 
   ipcMain.handle("getRealm", () => store.toRealm());
 
   ipcMain.handle("getBoard", () => board.board);
+
+  ipcMain.handle("getCouncils", () => council.councils);
+
+  /**
+   * Your own seat in a council.
+   *
+   * Two things only, and both of them start a paused council again: saying
+   * something, and deciding a proposal. There is no way here to make either
+   * side say anything, and no way to approve on their behalf — a proposal is
+   * the one thing a council produces, and it is yours to answer.
+   */
+  ipcMain.handle("councilOp", async (_e, op: CouncilOp) => {
+    const colony = store.settlements.get(op.colonyId);
+    if (!colony) throw new Error("That colony is gone.");
+    if (!colony.colonyOf) throw new Error("That settlement is not a colony, so it has no council.");
+    const founder = store.settlements.get(colony.colonyOf);
+    if (!founder) throw new Error("Its founder is no longer on the map, so the road is gone.");
+    const c = council.open(colony.id, founder.id);
+
+    if (op.op === "post") {
+      if (!op.text.trim()) return council.councils;
+      council.post(c, "settler", null, op.text);
+    } else {
+      const p = council.decide(c, op.postId, op.approve, op.note);
+      // The verdict goes in as a post of yours, so both sides hear it the way
+      // they hear everything else — the one who proposed it included, whose
+      // own proposal is never delivered back to them.
+      const note = p.proposal?.note ? ` ${p.proposal.note}` : "";
+      council.post(
+        c,
+        "settler",
+        null,
+        op.approve
+          ? `I have approved the proposal. Go ahead and build it, each of you in your own repo.${note}`
+          : `I have declined the proposal. Do not build any of it.${note}`,
+      );
+    }
+    // Your word is what starts it again, so the flags come down before
+    // anything is delivered.
+    syncCouncilFlags();
+    await deliverCouncil(c);
+    pushCouncils();
+    return council.councils;
+  });
 
   ipcMain.handle("getRookery", () => rookery.rookery);
   ipcMain.handle("rookeryOp", async (_e, op: RookeryOp) => {
@@ -566,8 +719,21 @@ app.whenReady().then(() => {
    *
    * Everything a colony needs that an ordinary founding does not: the folder
    * made and `git init`-ed, so it is a repository of its own from the first
-   * minute; a hex beside its founder; and the brief, delivered as its first
-   * message, which is what sets it working.
+   * minute; a hex beside its founder; a **fork** of the founder's own
+   * conversation; and the brief, delivered as its first message, which is
+   * what sets it working.
+   *
+   * The fork is what makes a mayor worth arguing with. A colony started cold
+   * knows only what its brief says, and a brief is a summary written by
+   * someone who was there for a settlement that was not; forked, it arrives
+   * with the whole of why this exists and what the settler has said about it,
+   * and the brief on top of that is the task rather than the education. It
+   * costs nothing to take and leaves the founder's own conversation untouched
+   * — see `spike/fork.ts`.
+   *
+   * A founder that has never finished a turn has no conversation to fork, so
+   * its colony starts cold, as every colony founded before this did. The brief
+   * says which it was, because the colony cannot tell from the inside.
    */
   const foundColony = async (founder: Settlement, plan: { name: string; dir: string; brief: string }): Promise<Settlement> => {
     mkdirSync(plan.dir, { recursive: true });
@@ -586,9 +752,56 @@ app.whenReady().then(() => {
       profileId: founder.profileId,
       colonyOf: founder.id,
     });
-    await sup.send(colony.id, colonyBrief(founder, colony, plan.brief));
+    const forked = !!founder.sessionId;
+    if (founder.sessionId) sup.forkFrom(colony.id, founder.sessionId, founder.costUsd);
+    // The founder has a colony now, so it has a seat in that colony's council
+    // — and a session's tools are fixed at spawn. Retired as soon as this
+    // turn is over, so the next thing said to it respawns it able to answer.
+    sup.retireWhenIdle(founder.id);
+    await sup.send(colony.id, colonyBrief(founder, colony, plan.brief, forked));
     return colony;
   };
+
+  /**
+   * Replace a colony's session with a fresh fork of its founder's, from the
+   * colony's own panel.
+   *
+   * For the colonies founded before forking, and for one whose founder has
+   * since learnt something it would have to be told twice. Only ever by hand,
+   * and only after the settler has said yes on screen: it is the one thing in
+   * the realm that throws away a conversation on purpose. The colony keeps
+   * its folder, its repository, its wall, its road and its council — all of
+   * that is the settlement, and none of it is the session.
+   *
+   * The new fork is told who it is straight away rather than on the settler's
+   * next message, because until it has read that it believes it is the
+   * founder, in a folder it cannot write to.
+   */
+  const refoundAsFork = async (id: string): Promise<Settlement> => {
+    const colony = store.settlements.get(id);
+    if (!colony) throw new Error("That settlement is gone.");
+    if (!colony.colonyOf) throw new Error("That settlement is not a colony, so there is nothing to fork from.");
+    const founder = store.settlements.get(colony.colonyOf);
+    if (!founder) throw new Error("Its founder is no longer on the map.");
+    if (!founder.sessionId) {
+      throw new Error(`${founder.name} has not had a conversation yet, so there is nothing to fork.`);
+    }
+    sup.forkFrom(colony.id, founder.sessionId, founder.costUsd);
+    colony.chat.push({
+      role: "system",
+      text:
+        `Re-founded as a fork of ${founder.name}. Everything above is this settlement's old conversation, ` +
+        `kept here as history; the governor you are talking to from here on remembers ${founder.name}'s ` +
+        `instead.`,
+      at: Date.now(),
+    });
+    store.save();
+    emit(colony);
+    await sup.send(colony.id, refoundBrief(founder, colony));
+    return colony;
+  };
+
+  ipcMain.handle("refoundAsFork", (_e, id: string) => refoundAsFork(id));
 
   // Looks only, so it never disturbs a running session — the house is redrawn
   // and the settlement carries on whatever it was doing.
@@ -624,8 +837,15 @@ app.whenReady().then(() => {
     for (const c of store.settlements.values()) {
       if (c.colonyOf !== id) continue;
       c.colonyOf = null;
+      // No road, so no council. The thread is kept — it is the history of a
+      // road that was really there — but nothing can be said in it again, and
+      // the flag comes down rather than pointing at a road nobody can see.
+      c.councilPaused = false;
       emit(c);
     }
+    // A colony's own council goes with it: there is no other end to it.
+    council.forgetColony(id);
+    pushCouncils();
     board.forgetSettlement(id);
     pushBoard();
     lastNotifiedState.delete(id);
