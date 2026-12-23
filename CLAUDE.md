@@ -14,9 +14,11 @@ task touches any of these:**
   `src/main/main.ts`, i.e. anything that could stop a settlement from starting or
   resuming. Walls, grants and routes are in this group, so `wallAgainst` in
   `src/main/colonytools.ts` is too: it hands options straight to the session, and
-  a wrong one takes every colony down at spawn. So is any `extrasFor` —
-  `colonytools.ts`, `counciltools.ts`, `boardtools.ts`, `rookerytools.ts` —
-  since every one of them is merged into every settlement's session options.
+  a wrong one takes every colony down at spawn. `skillsWall` in
+  `src/main/artisan.ts` is the same shape, for the one session it walls. So is
+  any `extrasFor` — `colonytools.ts`, `counciltools.ts`, `boardtools.ts`,
+  `rookerytools.ts` — since every one of them is merged into every settlement's
+  session options.
 - The shape of `realm.json`, or migrating it. A bad migration can lose the
   session ids that resume depends on.
 - Packaging and install (`package.json` build config, `build.mjs`,

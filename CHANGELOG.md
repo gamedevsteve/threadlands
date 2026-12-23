@@ -13,6 +13,62 @@ and versions follow [semver](https://semver.org/) — loosely, while below 1.0.
 
 ### Added
 
+- **The Guildhall, and its skills room.** A fourth building on the realm's own
+  ground. Its first room lists every skill a governor could reach, grouped by
+  where it lives: yours in `~/.claude/skills`, the ones synced from your Claude
+  account, and a project's own `.claude/skills`, which only that settlement's
+  governor sees. What it is really showing is the **trigger** — a governor
+  decides whether to use a skill by reading its description and nothing else —
+  so each card reads the frontmatter back as two chips and highlights the "use
+  this when" sentences in the description. A skill with no description is said
+  to have none: nothing to match, typed only. `src/main/skills.ts` reads and
+  never writes, so nothing there can stop a settlement from starting.
+- **The guild artisan.** The Guildhall's own Claude, talked to in its panel the
+  way the warden is talked to at the board. It makes skills: drafting with
+  `anthropic-skills:skill-creator`, and writing descriptions that say exactly
+  when a skill should fire, since the description is the only trigger there is.
+  The list refreshes at the end of every turn of its, and a governor picks a new
+  skill up at its next session. It lives in `guild.json` beside the board, so a
+  turn of the artisan's can never cost a settlement its session id.
+- **A wall around the artisan, in three layers.** Its folder is
+  `~/.claude/skills` and that is the only place it can write. The sandbox covers
+  `Bash` and everything it starts — its working directory *is* the skills
+  folder, so the sandbox's own default is the wall. Permission rules deny the
+  `synced` folder by name, which is your account's own copy and is rewritten at
+  every sync. And a **gate** covers `Edit`, `Write` and `NotebookEdit`, which
+  the sandbox never sees.
+- **`GovernorExtras.gate`**, which is why the wall can refuse rather than only
+  ask. A permission rule that *allows* is read **before** `canUseTool` and
+  shadows it — the thing `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED` warns about — so a
+  wall built out of rules alone can never do more than raise a flag about the
+  writes it did not name, and the write that matters is the one nobody thought
+  to name. A gate is consulted first, inside `canUseTool`, and may deny with a
+  message the session reads. Nothing else in the realm passes one, so no
+  existing session changes behaviour.
+- **Overwriting a skill asks first.** A skill that already exists cannot be
+  written over until you have said so: the artisan calls `replace_skill`, which
+  raises a flag, and only then may it write there. Anything it made itself in
+  the same conversation it keeps working on freely, and leave given is forgotten
+  when the session is reaped — leave once is not leave forever.
+- **`npm run artisan`**, the proof: the real artisan against a **scratch**
+  skills folder, never your own. Fifteen checks — it writes a skill without
+  asking, a file tool cannot reach outside the folder, the shell cannot either,
+  `synced` is out of bounds, overwriting raises exactly one flag and the answer
+  decides it, and what it made shows up in `listSkills`. `--no` declines that
+  flag instead; both paths pass.
+
+### Changed
+
+- **The jump-to-newest button** moved out of the message box and into the panel,
+  and now floats above the box when there is one. The Guildhall's skills room
+  has no box, and the old rule put the button off the top of a panel without
+  one. With it, `conversation()` replaces `chatScroller`: it names which
+  conversation the panel is showing, so each one opens at its newest message and
+  keeps its place on every render after that.
+- **Compact** now works wherever the panel is open. It was wired only to a
+  settlement, so the button sat there and did nothing at the board; it reaches
+  the warden and the artisan too.
+
 - **A colony is forked out of its founder.** `found_colony` now starts the
   colony's session as a fork of the conversation the founder was having when it
   called the tool — the same thread, continued under an id of its own, with the

@@ -16,24 +16,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Settlement } from "../shared/types.js";
-
-export interface SkillInfo {
-  /** What you type after the slash, e.g. "rebuild-live-site" or "anthropic-skills:pdf". */
-  name: string;
-  description: string;
-  /** An optional extra "when to use" field some skills carry. */
-  whenToUse: string | null;
-  /** Can you run it by typing /name? */
-  typed: boolean;
-  /** Does the governor pick it up by itself when a request matches? */
-  auto: boolean;
-  argumentHint: string | null;
-  source: "yours" | "account" | "project";
-  /** For project skills: which settlement(s) it belongs to. */
-  settlements: string[];
-  path: string;
-}
+import type { Settlement, SkillInfo } from "../shared/types.js";
 
 /** The handful of frontmatter fields a skill uses. Plain, folded (>) and literal (|) values. */
 function frontmatter(text: string): Record<string, string> {
@@ -108,8 +91,14 @@ function skillsIn(dir: string, prefix: string, source: SkillInfo["source"], skip
   return out;
 }
 
-export function listSkills(settlements: Settlement[]): SkillInfo[] {
-  const root = join(homedir(), ".claude", "skills");
+/** Where your own skills live, and the artisan's folder. See guild.ts. */
+export const skillsRoot = (): string => join(homedir(), ".claude", "skills");
+
+/**
+ * `root` is injectable so a spike can list a scratch skills folder. The app
+ * always passes nothing, and gets the real one.
+ */
+export function listSkills(settlements: Settlement[], root: string = skillsRoot()): SkillInfo[] {
   const yours = skillsIn(root, "", "yours", ["synced"]);
 
   // Account skills: the newest synced copy of each name.

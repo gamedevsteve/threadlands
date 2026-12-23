@@ -115,6 +115,19 @@ permission, and that assigning raises a flag the answer decides. **It spends
 real tokens** (about $0.06).
 
 ```bash
+npm run artisan
+```
+
+Puts the real guild artisan in front of a real session against a **scratch**
+skills folder — never `~/.claude/skills` — and checks the whole of what keeps
+it honest: that it writes a skill in its folder without asking, that a file
+tool cannot reach outside it, that the shell cannot either, that the synced
+folder is out of bounds, that overwriting a skill that already exists raises
+one flag and the answer decides it, and that what it made shows up in
+`listSkills`. `--no` declines that flag instead of allowing it; both paths
+pass. **It spends real tokens** (about $0.25).
+
+```bash
 npm run governor
 ```
 
@@ -175,6 +188,9 @@ src/main/        the Keep — owns every session; the renderer never sees the SD
   board.ts       the bounty board, in board.json beside the realm
   warden.ts      the board's own Claude, and the board tools it works through
   boardtools.ts  the board as a governor sees it: read it, report one fixed
+  guild.ts       the Guildhall, in guild.json beside the realm
+  artisan.ts     the Guildhall's own Claude, and the wall around its folder
+  skills.ts      every skill a governor could reach, read off disk
   council.ts     a colony and its founder arguing, and where it has to stop
   counciltools.ts the three council tools, and which side of a road gets which
   colonytools.ts founding a colony, and the wall that is built around one
@@ -342,6 +358,62 @@ and that is enough for it to know what to do next. A flag can carry its own
 
 Nothing in any of this messages a settlement or starts work. A governor is told
 its report was filed and that you will come back to it, and no more.
+
+### The Guildhall, and the guild artisan
+
+The Guildhall is where the realm's kit is kept, and its first room is
+**skills**: every skill a governor could reach, read off disk and grouped by
+where it lives — yours in `~/.claude/skills`, the ones synced from your Claude
+account, and a project's own `.claude/skills`, which only that settlement's
+governor sees. Claude Code's built-ins are not on disk, so they are not listed.
+
+What the room is really showing is the **trigger**. A governor decides whether
+to use a skill by reading its description and nothing else, so each card reads
+the frontmatter back — can you type it, will it be picked up by itself — and
+highlights the "use this when" sentences. A skill with no description is said
+to have none: there is nothing for a request to match, so it will only ever run
+if typed.
+
+**The guild artisan** is the Guildhall's own Claude, and you talk to it in the
+panel the way you talk to the warden at the board. It makes skills: drafting
+with `anthropic-skills:skill-creator`, and writing descriptions that say
+exactly when a skill should fire, because the description is the only trigger
+there is. The list refreshes at the end of every turn of its, and a governor
+picks a new skill up at its next session.
+
+#### The wall around the artisan
+
+Its folder is `~/.claude/skills`, and that is the only place it can write. The
+wall takes **three** layers, for the reason the colony's takes two — the tools
+split, and each layer covers what the others cannot:
+
+| | covers | how |
+|---|---|---|
+| The sandbox | `Bash`, and everything it starts | its working directory *is* the skills folder, so the sandbox's own default is the wall |
+| A **gate** | `Edit`, `Write`, `NotebookEdit` | consulted in `canUseTool` before any flag is raised, so it can refuse outright |
+| Permission rules | a subagent that never comes back through this process | `synced` denied by name |
+
+The gate is the new idea, and it exists because a permission rule cannot do
+this job. A rule that **allows** is read *before* `canUseTool` and shadows it —
+that is what `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED` warns about — so a wall built
+only out of rules can never do more than ask about the writes it did not name,
+and the write that matters is always the one nobody thought to name. A gate is
+asked first and may say no. See `GovernorExtras.gate` in `supervisor.ts` and
+`skillsWall` in `artisan.ts`.
+
+Two things it refuses that are not about the folder:
+
+**The synced folder.** `~/.claude/skills/synced` is your account's copy of its
+own skills, rewritten at every sync. A skill written there is silently thrown
+away, so it is not a place to write.
+
+**A skill that already exists.** Overwriting one is refused until you have said
+so. The artisan asks with `replace_skill`, which raises a flag; only then may
+it write there. Anything it made itself in the same conversation it may keep
+working on without asking again, and leave given is forgotten when the session
+is reaped — leave once is not leave forever.
+
+It can read anywhere. The brief is about what it writes.
 
 ### Colonies, and the wall around one
 
@@ -517,7 +589,7 @@ messengers, and what is deliberately not in version one.
 
 ## Things that will bite you
 
-Three are load-bearing and all cost real time to find:
+Four are load-bearing and all cost real time to find:
 
 1. **Never `for await … break` over a `Query`.** Leaving the loop early calls
    `.return()` and kills the session. Hold one iterator and call `.next()`.
@@ -525,6 +597,12 @@ Three are load-bearing and all cost real time to find:
    not just the tool call. It degrades to a deny.
 3. **Never `await` iterator teardown** on a session whose input stream is parked
    on a promise that never settles. It hangs forever.
+4. **A permission rule that allows shadows `canUseTool`.** It is read first, and
+   the callback is never consulted — which is exactly what
+   `CLAUDE_SDK_CAN_USE_TOOL_SHADOWED` is telling you. So a rule can widen what
+   happens silently but can never narrow it, and a wall made of `allow` rules
+   only ever *asks* about the paths it did not name. Anything that has to refuse
+   goes in a gate instead. See the artisan.
 
 And one about accounts: setting `CLAUDE_CONFIG_DIR` *at all* — even to the real
 `~/.claude` — changes which Keychain entry Claude Code looks for, so the session
@@ -536,12 +614,16 @@ Libraries, trade routes you declare by hand, many workers per settlement, and
 per-settlement accounts beyond the default profile. The map, the Keep, the flag,
 the reaper, the cottage, the bounty board — the warden, a governor's reading of
 it, and closing — the rookery, and colonies with the wall around them are all
-done, and so are forking a colony out of its founder and the council between
-the two. Walls exist now, but only the one kind: a colony against its founder.
-There is still no way to grant one settlement a folder without founding it.
+done, and so are forking a colony out of its founder, the council between the
+two, and the Guildhall with its artisan. There are two kinds of wall now — a
+colony kept out of its founder's folder, and the artisan kept inside its own —
+but there is still no way to grant one settlement a folder without founding it.
 
 Councils are the one place two settlements talk directly, and only for that one
 pair: a colony and its founder. There is no council between any other two
 settlements, no way to open one from the founder's end, and no way for a
-council to run past six exchanges without you. The Guildhall is planned and not
-built. See `BUILD_PLAN.md` phases 5 and 6.
+council to run past six exchanges without you.
+
+The Guildhall is built, with its skills room and the artisan, but it holds only
+skills: there is no room there yet for anything else the realm runs on. See
+`BUILD_PLAN.md` phases 5 and 6.

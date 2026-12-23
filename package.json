@@ -20,7 +20,8 @@
     "package": "npm run build && electron-builder --mac",
     "package:dir": "npm run build && electron-builder --mac dir",
     "install-app": "npm run package:dir && rm -rf /Applications/Threadlands.app && cp -R release/mac-arm64/Threadlands.app /Applications/",
-    "fork": "tsx spike/fork.ts"
+    "fork": "tsx spike/fork.ts",
+    "artisan": "tsx spike/artisan.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.312",

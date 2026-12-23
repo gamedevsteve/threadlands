@@ -15,6 +15,8 @@ import { asHtml, asMarkdown, fileName, plainHtml, toPdf, writePlain } from "./sh
 import type { ShareFormat } from "./share.js";
 import { Supervisor, mergeExtras } from "./supervisor.js";
 import { Warden } from "./warden.js";
+import { GuildStore } from "./guild.js";
+import { Artisan } from "./artisan.js";
 import { GovernorBoard } from "./boardtools.js";
 import { GovernorRookery } from "./rookerytools.js";
 import { GovernorColonies, colonyBrief, refoundBrief } from "./colonytools.js";
@@ -92,6 +94,8 @@ let board: BoardStore;
 let rookery: RookeryStore;
 let council: CouncilStore;
 let warden: Warden;
+let guild: GuildStore;
+let artisan: Artisan;
 
 /** When each account's usage session resets, from the cottage's probe. */
 const sessionResetsAt = new Map<string, string | null>();
@@ -166,6 +170,28 @@ function pushBoard(): void {
   announce(board.board.warden, () => win?.webContents.send("focusBoard"));
   board.save();
   win?.webContents.send("board", board.board);
+}
+
+/**
+ * Push the Guildhall at the panel, and write it down.
+ *
+ * The artisan is the whole of guild.json, so this is its every turn reaching
+ * disk — the Governor writes straight into the record, as the warden's does.
+ */
+function pushGuild(): void {
+  announce(guild.guild.artisan, () => win?.webContents.send("focusGuild"));
+  guild.save();
+  win?.webContents.send("guild", guild.guild);
+}
+
+/**
+ * Read the skills on disk again and push the list.
+ *
+ * The Guildhall's list is a picture of a folder, and the artisan writes in
+ * that folder, so the list is refreshed at the end of every one of its turns.
+ */
+function pushSkills(): void {
+  win?.webContents.send("skills", listSkills([...store.settlements.values()]));
 }
 
 function createWindow(): void {
@@ -550,6 +576,27 @@ app.whenReady().then(() => {
   ipcMain.handle("wardenInterrupt", () => warden.interrupt());
   ipcMain.handle("wardenSetModel", (_e, model: string | null) => warden.setModel(model));
   ipcMain.handle("wardenSetBudget", (_e, usd: number | null) => warden.setBudget(usd));
+
+  // The guild artisan: the Guildhall's own Claude. Like the warden, it is not
+  // in the realm and not on the map. Unlike the warden it has a folder with
+  // something in it — your skills — and a wall that keeps it to that folder.
+  guild = new GuildStore(store.dir);
+  artisan = new Artisan(
+    guild.guild.artisan,
+    () => pushGuild(),
+    () => pushSkills(),
+    () => store.defaults.model,
+    () => store.defaults.maxBudgetUsd,
+    claudeExecutable(),
+    () => sessionResetsAt.get("default") ?? null,
+  );
+
+  ipcMain.handle("getGuild", () => guild.guild);
+  ipcMain.handle("artisanSend", (_e, text: string) => artisan.send(text));
+  ipcMain.handle("artisanAnswerFlag", (_e, answer: boolean | string) => artisan.answerFlag(answer));
+  ipcMain.handle("artisanInterrupt", () => artisan.interrupt());
+  ipcMain.handle("artisanSetModel", (_e, model: string | null) => artisan.setModel(model));
+  ipcMain.handle("artisanSetBudget", (_e, usd: number | null) => artisan.setBudget(usd));
 
   /**
    * The folder name a clone URL will produce, which is what git itself would
@@ -1000,11 +1047,13 @@ app.whenReady().then(() => {
     if (modelChanged) {
       await sup.defaultModelChanged();
       await warden.defaultModelChanged();
+      await artisan.defaultModelChanged();
     }
     if (modeChanged) await sup.defaultModeChanged();
     if (budgetChanged) {
       sup.defaultBudgetChanged();
       warden.defaultBudgetChanged();
+      artisan.defaultBudgetChanged();
     }
   });
 
@@ -1044,6 +1093,8 @@ app.whenReady().then(() => {
     for (const id of doomed) sup.reap(id);
     // The warden is kept warm as long as a city: the board is a long project.
     if (warden.idleFor(Date.now(), store.defaults.cityIdleMinutes)) warden.reap();
+    // The artisan too: a skill is a long project, and its folder is cheap to hold.
+    if (artisan.idleFor(Date.now(), store.defaults.cityIdleMinutes)) artisan.reap();
   }, 30_000);
 
   buildMenu();
@@ -1069,6 +1120,7 @@ app.whenReady().then(() => {
         });
         sup.stopAll();
         warden.stop();
+        artisan.stop();
         store.save();
         app.exit(pass ? 0 : 1);
       })();
@@ -1127,8 +1179,10 @@ function buildMenu(): void {
 app.on("before-quit", () => {
   sup?.stopAll();
   warden?.stop();
+  artisan?.stop();
   store?.save();
   board?.save();
+  guild?.save();
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

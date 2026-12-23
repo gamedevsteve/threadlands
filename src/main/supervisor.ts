@@ -405,6 +405,14 @@ function overBudget(s: Settlement, ceiling: number): string {
  * tools, its own system prompt, and its own way of putting a tool call into
  * one line for the flag.
  */
+/**
+ * What a `gate` says about one tool call.
+ *
+ * `"allow"` lets it through without a flag, `"ask"` raises one as usual, and
+ * `{ deny }` refuses it with a message the session reads and can act on.
+ */
+export type ToolVerdict = "allow" | "ask" | { deny: string };
+
 export type GovernorExtras = {
   /** Merged into the query's options, last. */
   options?: Partial<Options>;
@@ -415,6 +423,22 @@ export type GovernorExtras = {
    * question. The warden's close flag is the one that has them.
    */
   choicesFor?: (toolName: string, input: unknown) => FlagChoice[] | undefined;
+  /**
+   * Decide a tool call before any flag is raised, when a rule can decide it
+   * and the settler should not have to.
+   *
+   * The artisan is why this exists. A permission rule can say "allow Write
+   * under this folder", but a rule that allows is consulted *before*
+   * `canUseTool` and shadows it, so a wall built only out of rules can never
+   * do more than ask about the writes it did not name. A gate is asked first
+   * and may refuse outright, which is what "it can write here and nowhere
+   * else" actually needs.
+   *
+   * Return nothing, or `"ask"`, to leave the call to the flag. A gate may not
+   * throw — `canUseTool` catches it and degrades to a deny — and it must be
+   * cheap: it runs on every call that reaches the callback.
+   */
+  gate?: (toolName: string, input: unknown) => ToolVerdict | undefined;
 };
 
 /**
@@ -435,8 +459,20 @@ export function mergeExtras(...all: GovernorExtras[]): GovernorExtras {
   });
   const describers = all.map((e) => e.summarise).filter((f): f is NonNullable<typeof f> => !!f);
   const choosers = all.map((e) => e.choicesFor).filter((f): f is NonNullable<typeof f> => !!f);
+  const gates = all.map((e) => e.gate).filter((f): f is NonNullable<typeof f> => !!f);
   return {
     options,
+    // A refusal beats an allowance, whoever gave it: a gate that refuses is a
+    // wall, and no other extra may open a door through one.
+    gate: (toolName, input) => {
+      let allowed = false;
+      for (const f of gates) {
+        const v = f(toolName, input);
+        if (v && v !== "ask" && v !== "allow") return v;
+        if (v === "allow") allowed = true;
+      }
+      return allowed ? "allow" : undefined;
+    },
     summarise: (toolName, input) => {
       const base = summarise(toolName, input);
       for (const f of describers) {
@@ -519,6 +555,13 @@ export class Governor<S extends Session = Session> {
   private canUseTool: CanUseTool = async (toolName, input) => {
     try {
       if (this.stopped) return { behavior: "deny", message: "The settlement went dormant." };
+      // A rule that can decide this without the settler decides it here, before
+      // anything is put on the map. See `GovernorExtras.gate`.
+      const verdict = this.extras.gate?.(toolName, input);
+      if (verdict === "allow") {
+        return { behavior: "allow", updatedInput: (input ?? {}) as Record<string, unknown> };
+      }
+      if (verdict && verdict !== "ask") return { behavior: "deny", message: verdict.deny };
       const choices = this.extras.choicesFor?.(toolName, input);
       const flag: PendingFlag = {
         id: randomUUID(),

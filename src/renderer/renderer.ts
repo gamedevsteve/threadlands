@@ -21,6 +21,7 @@ import type {
   SettlementState,
 } from "../shared/types.js";
 import type { Board, BoardOp, Bounty, Ledger, Warden } from "../shared/types.js";
+import type { Artisan, Guild, SkillInfo } from "../shared/types.js";
 import type { Letter, LetterAuthor, Rookery, RookeryOp } from "../shared/types.js";
 import type { Council, CouncilOp, CouncilPost, Councils } from "../shared/types.js";
 import { letterRef } from "../shared/types.js";
@@ -79,20 +80,16 @@ type Keep = {
   refoundAsFork(id: string): Promise<Settlement>;
   listSkills(): Promise<SkillInfo[]>;
   openSkill(path: string): Promise<void>;
+  getGuild(): Promise<Guild>;
+  artisanSend(text: string): Promise<void>;
+  artisanAnswerFlag(answer: boolean | string): Promise<void>;
+  artisanInterrupt(): Promise<void>;
+  artisanSetModel(model: string | null): Promise<void>;
+  artisanSetBudget(usd: number | null): Promise<void>;
+  onGuild(cb: (g: Guild) => void): void;
+  onSkills(cb: (s: SkillInfo[]) => void): void;
+  onFocusGuild(cb: () => void): void;
 };
-
-/** One skill, as the Guildhall shows it. Mirrors SkillInfo in src/main/skills.ts. */
-interface SkillInfo {
-  name: string;
-  description: string;
-  whenToUse: string | null;
-  typed: boolean;
-  auto: boolean;
-  argumentHint: string | null;
-  source: "yours" | "account" | "project";
-  settlements: string[];
-  path: string;
-}
 const keep = (window as unknown as { keep: Keep }).keep;
 
 // How far the map reaches and where the realm's own buildings stand are in
@@ -1404,15 +1401,31 @@ function draw(): void {
     }
   }
 
-  // The Guildhall.
+  // The Guildhall, which carries the artisan's state the way the board carries
+  // the warden's: it is the artisan's house, and it has no tile of its own.
   {
     const p = hexToPixel(guildhallHex(), size);
     const { x, y } = worldToScreen(p.x, p.y);
     const hovered = !!hover && hexEq(hover, guildhallHex());
-    drawSprite("guildhall", x, y, size, false, hovered ? [{ colour: "rgba(240,246,248,.85)", blur: size * 0.14, passes: 2 }] : []);
-    if (camera.zoom >= BANNER_ALL_BELOW || hovered) {
+    const artisan = guild.artisan.state;
+    const glow: Glow[] = [];
+    if (artisan === "working") {
+      const pulse = 0.5 + 0.5 * Math.sin(t / 420);
+      glow.push({ colour: "#58c0a8", blur: size * (0.14 + 0.16 * pulse), passes: 3 });
+    } else if (artisan === "needs_you") {
+      const pulse = 0.5 + 0.5 * Math.sin(t / 300);
+      glow.push({ colour: "#ff6a44", blur: size * (0.2 + 0.16 * pulse), passes: 4 });
+    } else if (artisan === "error") {
+      glow.push({ colour: "#e05a3c", blur: size * 0.2, passes: 3 });
+    }
+    if (guildOpen) glow.push({ colour: "#e0b050", blur: size * 0.26, passes: 4 });
+    else if (hovered) glow.push({ colour: "rgba(240,246,248,.85)", blur: size * 0.14, passes: 2 });
+    drawFlagPole(artisan, artisan === "needs_you", "guildhall", x, y, size, t);
+    drawSprite("guildhall", x, y, size, false, glow);
+    if (camera.zoom >= BANNER_ALL_BELOW || guildOpen || hovered || artisan === "needs_you") {
       const foot = spriteFoot("guildhall", y, size);
-      plates.push(() => nameplate("Guildhall", x, foot, "#f0dcae", "#3a2a12"));
+      const tint = artisan === "needs_you" ? "#ffb08a" : "#f0dcae";
+      plates.push(() => nameplate("Guildhall", x, foot, tint, "#3a2a12"));
     }
   }
 
@@ -1565,6 +1578,8 @@ function invalidate(): void {
 function animating(): boolean {
   // The warden's flag waves on the board, so the board animates for it too.
   if (board.warden.state === "working" || board.warden.state === "needs_you") return true;
+  // And on the Guildhall for the artisan's.
+  if (guild.artisan.state === "working" || guild.artisan.state === "needs_you") return true;
   for (const s of byId.values()) {
     if (s.state === "working" || s.state === "needs_you" || s.councilPaused) return true;
   }
@@ -2823,13 +2838,27 @@ let writingPlain: string | null = null;
 
 // ── the Guildhall ───────────────────────────────────────────────────────────
 //
-// Where the realm's kit can be seen. First room: skills — every one a governor
-// can use, where it lives, and what sets it off. Read-only; the guild artisan,
-// who makes new ones, is still to come.
+// Where the realm's kit is kept. The skills room lists every skill a governor
+// can use, where it lives and what sets it off; the guild artisan, below it,
+// is who makes them. The list is a picture of a folder the artisan writes in,
+// so it refreshes whenever a turn of its ends.
 
 let guildOpen = false;
 let skills: SkillInfo[] = [];
 let skillsLoading = false;
+/**
+ * Until the Keep hands over the real one. A placeholder artisan with nothing
+ * said and nothing spent, so the panel can draw before the first push.
+ */
+let guild: Guild = {
+  artisan: {
+    id: "artisan", name: "The guild artisan", cwd: "", model: null, state: "idle",
+    sessionId: null, flag: null, chat: [],
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    costUsd: 0, maxBudgetUsd: null, windowSpentUsd: 0, windowResetsAt: null,
+    lastActiveAt: 0, error: null,
+  },
+};
 
 function openGuildhall(): void {
   selected = null;
@@ -2891,13 +2920,59 @@ function renderSkill(k: SkillInfo): string {
     </div>`;
 }
 
+/** What the Guildhall's header says it is doing, the way the board says the warden is. */
+function guildStatus(): string {
+  const a = guild.artisan;
+  const n = `${skills.length} skill${skills.length === 1 ? "" : "s"}`;
+  const doing =
+    a.state === "working" ? "artisan working" :
+    a.state === "needs_you" ? "artisan needs you" :
+    a.state === "error" ? "artisan stopped" : "";
+  return doing ? `${n} · ${doing}` : n;
+}
+
+/**
+ * The artisan's own sheet: what it has cost, what it may spend, which model it
+ * thinks with — and, because this is the whole of what makes it safe to let it
+ * near a folder at all, exactly what it can and cannot write.
+ */
+function renderArtisan(a: Artisan): string {
+  return `<h2>The guild artisan</h2>
+    <p class="muted" style="margin-top:0">The Guildhall's own Claude. It writes the skills your governors
+      use, with <code>skill-creator</code> to draft and test them. Overwriting a skill that already exists
+      raises a flag for you; a new one it simply writes.</p>
+    <div class="kv"><span class="k">State</span><span class="v">${esc(stateWordOf(a))}</span></div>
+    ${renderSpend(a)}
+    <div class="kv"><span class="k">Folder</span><span class="v mono">${esc(a.cwd)}</span></div>
+    <p class="muted hint">Its folder is your skills folder, and it is the only place it can write — every
+      edit, write and shell command anywhere else is refused outright, not put to you. It can read
+      anywhere. The synced folder is out of bounds too: your account rewrites that at every sync.</p>
+
+    <label>Budget ceiling (USD)</label>
+    ${renderBudget(a)}
+
+    <label>Model</label>
+    <select id="s-model">${modelOptions(
+      a.model,
+      realm.defaults.model ? `Realm default — ${modelLabel(realm.defaults.model)}` : "Realm default",
+    )}</select>`;
+}
+
 function renderGuildPane(): void {
+  // The panel re-renders on every message the artisan says. Carry over what was
+  // being typed and where each sheet was scrolled, so nothing jumps or is lost.
+  const active = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  const typed = active && pane.contains(active) && active.id && "value" in active
+    ? { id: active.id, value: active.value, start: active.selectionStart, end: active.selectionEnd }
+    : null;
   const scrolls = new Map<string, number>();
   pane.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => scrolls.set(el.dataset.scroll!, el.scrollTop));
+  // Only follow the artisan's new messages if you were already at the newest.
+  const chatBox = pane.querySelector<HTMLElement>("#chat.chatscroll");
+  const chatAtBottom = !chatBox || chatBox.scrollHeight - chatBox.scrollTop - chatBox.clientHeight < 48;
+
   const group = (title: string, note: string, list: SkillInfo[]) =>
-    list.length
-      ? `<h3>${esc(title)}<span>${esc(note)}</span></h3>${list.map(renderSkill).join("")}`
-      : "";
+    list.length ? `<h3>${esc(title)}<span>${esc(note)}</span></h3>${list.map(renderSkill).join("")}` : "";
   const yours = skills.filter((k) => k.source === "yours");
   const account = skills.filter((k) => k.source === "account");
   const project = skills.filter((k) => k.source === "project");
@@ -2906,36 +2981,117 @@ function renderGuildPane(): void {
     : group("Your skills", "~/.claude/skills · every governor", yours) +
       group("From your Claude account", "synced · every governor", account) +
       group("Project skills", "a project's .claude/skills · that settlement only", project) +
-      (skills.length ? "" : '<div class="muted">No skills found.</div>');
+      (skills.length ? "" : '<div class="muted">No skills yet. Ask the artisan for one.</div>');
+
+  const a = guild.artisan;
+  const detailsOpen = layers.includes("details");
+  const isOpen = (id: string) => (layers.includes(id) && id !== entering ? " open" : "");
   pane.innerHTML = `<div class="shead">
-      <nav class="who crumbs" id="crumbs">${crumbs("The Guildhall", "", `${skills.length} skills`)}</nav>
+      <nav class="who crumbs" id="crumbs">${crumbs("The Guildhall", "", guildStatus())}</nav>
+      <button class="infobtn${detailsOpen ? " on" : ""}" id="details-toggle"
+        title="${detailsOpen ? "Hide the artisan" : "The guild artisan"}" aria-expanded="${detailsOpen}">
+        <img src="./assets/info.png" alt="The guild artisan" />
+      </button>
     </div>
+    ${renderFlag(a)}
     <div class="chatwrap">
-      <div class="chatscroll boardsheet guild" data-scroll="guild">
-        <p class="muted hint">Every skill a governor can use, and what sets it off. A skill runs when you type its
-          name after a slash, or when the governor decides your request matches its description, so the
-          description is the trigger: the highlighted parts are what it listens for. Claude Code's own built-in
-          skills are not listed.</p>
-        ${body}
-        <h3>The guild artisan<span>coming</span></h3>
-        <p class="muted">A resident here, like the warden at the board, who makes new skills and sharpens the
-          descriptions of old ones so they fire when they should.</p>
+      <div class="boardroot">
+        <div class="boardtop guild" data-scroll="guild">
+          <p class="muted hint">Every skill a governor can use, and what sets it off. A skill runs when you
+            type its name after a slash, or when the governor decides your request matches its description,
+            so the description is the trigger: the highlighted parts are what it listens for. Claude Code's
+            own built-in skills are not listed. A new skill is picked up by a governor's next session.</p>
+          ${body}
+        </div>
+        <div id="chat" class="chatscroll" data-scroll="chat">${
+          renderChat(a) ||
+          '<div class="muted">Tell the artisan what you keep doing by hand, and it will build a skill for it — drafting with <code>skill-creator</code>, and writing a description that fires when it should. It can only write in your skills folder.</div>'
+        }</div>
       </div>
+      <div class="layer${isOpen("details")}" data-layer="details" data-scroll="details" style="z-index: 5">${renderArtisan(a)}</div>
     </div>`;
-  composer.classList.add("hidden");
+  // Talked to like a settlement, but there is no folder of code to open a
+  // terminal at — its folder is yours, and the Open button on each skill is
+  // the way into it.
+  composer.classList.remove("hidden");
+  promptEl.placeholder = "Talk to the guild artisan…  (Enter sends, Shift+Enter for a new line)";
   terminalBtn.classList.add("hidden");
   hint.textContent = "the Guildhall";
+
   pane.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => {
     const top = scrolls.get(el.dataset.scroll!);
     if (top !== undefined) el.scrollTop = top;
   });
+  const chatAfter = pane.querySelector<HTMLElement>("#chat.chatscroll");
+  if (chatAfter && chatAtBottom) chatAfter.scrollTop = chatAfter.scrollHeight;
+  if (typed) {
+    const el = pane.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${CSS.escape(typed.id)}`);
+    if (el) {
+      el.value = typed.value;
+      el.focus();
+      try { el.setSelectionRange(typed.start, typed.end); } catch { /* not a text field */ }
+    }
+  }
+  bindCrumbs();
+  bindGuild();
+}
+
+function bindGuild(): void {
+  const a = guild.artisan;
+  pane.querySelector("#details-toggle")?.addEventListener("click", () => {
+    if (layers.includes("details")) popLayer(layers.indexOf("details"));
+    else pushLayer("details");
+  });
+  bindFlag(pane, (x) => void keep.artisanAnswerFlag(x));
+  pane.querySelector<HTMLSelectElement>("#s-model")?.addEventListener("change", (e) => {
+    const value = (e.target as HTMLSelectElement).value || null;
+    a.model = value;
+    void keep.artisanSetModel(value);
+    toast(value ? `the artisan now uses ${modelLabel(value)}` : "the artisan follows the realm default");
+  });
+  pane.querySelector<HTMLInputElement>("#s-budget")?.addEventListener("change", (e) => {
+    const raw = (e.target as HTMLInputElement).value.trim();
+    const n = Number(raw);
+    const value = raw === "" || !Number.isFinite(n) || n < 0 ? null : n;
+    a.maxBudgetUsd = value;
+    void keep.artisanSetBudget(value);
+    render();
+    toast(value === null ? "the artisan: realm default budget" : `the artisan: $${value.toFixed(2)} ceiling`);
+  });
+  // The folded run of work between two of the artisan's answers.
+  pane.querySelectorAll<HTMLButtonElement>(".runtoggle").forEach((b) =>
+    b.addEventListener("click", () => {
+      const key = b.dataset.run;
+      if (!key) return;
+      if (expandedRuns.has(key)) expandedRuns.delete(key);
+      else expandedRuns.add(key);
+      render();
+    }),
+  );
+  // A link in a reply would otherwise replace the whole app with a web page.
+  pane.querySelectorAll<HTMLAnchorElement>(".md a[href]").forEach((x) =>
+    x.addEventListener("click", (e) => {
+      e.preventDefault();
+      void keep.openExternal(x.href);
+    }),
+  );
   pane.querySelectorAll<HTMLButtonElement>("[data-open-skill]").forEach((b) =>
     b.addEventListener("click", () => {
       keep.openSkill(b.dataset.openSkill!).catch((e) => toast(String((e as Error)?.message ?? e)));
     }),
   );
-  bindCrumbs();
 }
+
+keep.onGuild((g) => {
+  guild = g;
+  invalidate();
+  if (guildOpen) render();
+});
+
+keep.onSkills((s) => {
+  skills = s;
+  if (guildOpen) render();
+});
 
 function openRookery(): void {
   selected = null;
@@ -3482,6 +3638,8 @@ keep.onCouncils((c) => {
   if (councilOpen) render();
 });
 
+keep.onFocusGuild(() => goToGuildhall());
+
 keep.onFocusCouncil((colonyId) => {
   const colony = byId.get(colonyId);
   if (!colony) return;
@@ -3890,7 +4048,7 @@ const paceOf = (id: string): Pace => paces[id] ?? "with";
 const paceBtn = document.getElementById("pace")!;
 
 function drawPace(): void {
-  const s = selected && !boardOpen ? byId.get(selected) : null;
+  const s = selected && !boardOpen && !guildOpen ? byId.get(selected) : null;
   paceBtn.classList.toggle("hidden", !s);
   if (!s) return;
   const p = paceOf(s.id);
@@ -3927,6 +4085,7 @@ function conversation(): { key: string; el: HTMLElement | null } {
   const chat =
     pane.querySelector<HTMLElement>("#chat.chatscroll") ?? (pane.querySelector("#chat") ? pane : null);
   if (boardOpen) return { key: "board", el: chat };
+  if (guildOpen) return { key: "guild", el: chat };
   if (selected && !cottageOpen && !founding && chat) return { key: `chat:${selected}`, el: chat };
   return { key: "", el: null };
 }
@@ -4009,6 +4168,7 @@ function addImages(files: Iterable<File>): void {
   const images = [...files].filter((f) => f.type.startsWith("image/"));
   if (!images.length) return void toast("Only images can be attached");
   if (boardOpen) return void toast("The warden can't see images. Open a settlement to send one.");
+  if (guildOpen) return void toast("The artisan can't see images. Open a settlement to send one.");
   if (!selected) return;
   if (pendingFor !== selected) clearAttachments();
   pendingFor = selected;
@@ -4053,6 +4213,18 @@ async function sendPrompt(): Promise<void> {
     promptEl.value = "";
     try {
       await keep.wardenSend(text);
+    } catch (e) {
+      toast(String((e as Error)?.message ?? e));
+    }
+    return;
+  }
+  // The Guildhall's own Claude is the artisan.
+  if (guildOpen) {
+    if (pending.length) return void toast("The artisan can't see images. Remove them to send.");
+    if (!text) return;
+    promptEl.value = "";
+    try {
+      await keep.artisanSend(text);
     } catch (e) {
       toast(String((e as Error)?.message ?? e));
     }
@@ -4124,7 +4296,7 @@ window.addEventListener("keydown", (e) => {
     popLayer(layers.length - 1);
     return;
   }
-  if (e.key === "Escape" && !typingHere && (selected || cottageOpen || boardOpen || rookeryOpen || councilOpen)) {
+  if (e.key === "Escape" && !typingHere && (selected || cottageOpen || boardOpen || rookeryOpen || councilOpen || guildOpen)) {
     selected = null;
     cottageOpen = false;
     boardOpen = false;
@@ -4229,6 +4401,15 @@ terminalBtn.addEventListener("click", () => {
 // Long conversations re-send their whole history every turn. Compacting swaps
 // it for a summary; the SDK takes /compact as an ordinary message.
 document.getElementById("compact")!.addEventListener("click", () => {
+  // Whoever the panel is open on, the same way a message is sent.
+  if (boardOpen) {
+    void keep.wardenSend("/compact");
+    return void toast("Compacting the warden. It takes a minute; it remembers the gist, not every detail.");
+  }
+  if (guildOpen) {
+    void keep.artisanSend("/compact");
+    return void toast("Compacting the artisan. It takes a minute; it remembers the gist, not every detail.");
+  }
   const s = selected ? byId.get(selected) : null;
   if (!s) return;
   void keep.send(s.id, "/compact");
@@ -4236,6 +4417,7 @@ document.getElementById("compact")!.addEventListener("click", () => {
 });
 document.getElementById("stop")!.addEventListener("click", () => {
   if (boardOpen) void keep.wardenInterrupt();
+  else if (guildOpen) void keep.artisanInterrupt();
   else if (selected) void keep.interrupt(selected);
 });
 
@@ -4247,7 +4429,7 @@ keep.onSettlement((s) => {
   // Re-render when the open panel is about this settlement, when a flag goes up
   // anywhere, or when the idle pane is showing a count that just changed.
   // The list on an empty panel shows every settlement's state, so it redraws too.
-  const listShowing = !selected && !cottageOpen && !boardOpen && !rookeryOpen && !councilOpen && !founding;
+  const listShowing = !selected && !cottageOpen && !boardOpen && !rookeryOpen && !councilOpen && !guildOpen && !founding;
   // A council's own panel is drawn from both settlements, so either of them
   // changing redraws it — that is how the thread stays live while you watch.
   const inOpenCouncil = !!councilOpen && (s.id === councilOpen || s.id === byId.get(councilOpen)?.colonyOf);
@@ -4311,7 +4493,7 @@ const REALM_BUILDINGS: RealmBuilding[] = [
     go: goToBoard,
   },
   { id: "rookery", name: "The rookery", sprite: "rookery", sub: () => rookeryStatus(), go: goToRookery },
-  { id: "guildhall", name: "The Guildhall", sprite: "guildhall", sub: () => "skills, and the guild artisan", go: goToGuildhall },
+  { id: "guildhall", name: "The Guildhall", sprite: "guildhall", sub: () => guildStatus(), go: goToGuildhall },
 ];
 
 function renderRealmList(): string {
@@ -4638,6 +4820,7 @@ window.addEventListener("resize", () => {
   ]);
   realm = await keep.getRealm();
   board = await keep.getBoard().catch(() => board);
+  guild = await keep.getGuild().catch(() => guild);
   rookery = await keep.getRookery().catch(() => rookery);
   councils = await keep.getCouncils().catch(() => councils);
   keep.models().then((m) => { models = m; render(); }).catch(() => {});

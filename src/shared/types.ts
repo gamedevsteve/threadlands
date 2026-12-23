@@ -351,6 +351,22 @@ export type Api = {
   wardenSetBudget(usd: number | null): Promise<void>;
   /** A notification about the warden was clicked: open the board. */
   onFocusBoard(cb: () => void): void;
+  /** Every skill a governor could reach, for the Guildhall's list. Reads nothing else. */
+  listSkills(): Promise<SkillInfo[]>;
+  /** Open one SKILL.md in whatever opens markdown. Refuses any other path. */
+  openSkill(path: string): Promise<void>;
+  /** Talk to the guild artisan. Spawns or resumes it, like a governor. */
+  artisanSend(text: string): Promise<void>;
+  artisanAnswerFlag(answer: boolean | string): Promise<void>;
+  artisanInterrupt(): Promise<void>;
+  artisanSetModel(model: string | null): Promise<void>;
+  /** Null follows the realm's ceiling. */
+  artisanSetBudget(usd: number | null): Promise<void>;
+  onGuild(cb: (g: Guild) => void): void;
+  /** Pushed when a turn may have changed what is on disk in the skills folder. */
+  onSkills(cb: (s: SkillInfo[]) => void): void;
+  /** A notification about the artisan was clicked: open the Guildhall. */
+  onFocusGuild(cb: () => void): void;
   getCouncils(): Promise<Councils>;
   /** Post in a council, or decide a proposal. Either starts a paused one again. */
   councilOp(op: CouncilOp): Promise<Councils>;
@@ -418,6 +434,41 @@ export type Board = {
    */
   warden: Warden;
 };
+
+/**
+ * The guild artisan: the Guildhall's own Claude, which makes the skills the
+ * governors use.
+ *
+ * A `Session` like the warden — the same chat, the same flag, the same budget —
+ * and like the warden it has no tile and no house. What it does have is a
+ * folder with something in it: `~/.claude/skills`, which is where a governor's
+ * skills live and the only place the artisan can write. See `artisan.ts`.
+ */
+export type Artisan = Session;
+
+/** The Guildhall, in guild.json: who the artisan is and what has been said to it. */
+export type Guild = { artisan: Artisan };
+
+/**
+ * One skill, as the Guildhall's list shows it: read off the frontmatter of a
+ * SKILL.md on disk. See `listSkills` in main/skills.ts, which never writes.
+ */
+export interface SkillInfo {
+  /** What you type after the slash, e.g. "rebuild-live-site" or "anthropic-skills:pdf". */
+  name: string;
+  description: string;
+  /** An optional extra "when to use" field some skills carry. */
+  whenToUse: string | null;
+  /** Can you run it by typing /name? */
+  typed: boolean;
+  /** Does the governor pick it up by itself when a request matches? */
+  auto: boolean;
+  argumentHint: string | null;
+  source: "yours" | "account" | "project";
+  /** For project skills: which settlement(s) it belongs to. */
+  settlements: string[];
+  path: string;
+}
 
 /** How a bounty is referred to, on screen and to a governor. */
 export const bountyRef = (b: { number: number }): string => `B-${b.number}`;

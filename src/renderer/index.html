@@ -665,8 +665,12 @@
     box-shadow: 0 2px 8px #0005;
   }
   .tobottom.hidden { display: none; }
-  /* The Guildhall's skills room. */
+  /* The Guildhall's skills room. Unlike the board, where the ledgers are a
+     short index above the warden's conversation, here the list is the room and
+     the artisan is the tool, so it takes the larger share. */
+  .boardtop.guild { max-height: 62%; }
   .guild h3 { margin: 18px 0 8px; }
+  .guild h3:first-of-type { margin-top: 10px; }
   .guild h3 span { font-weight: normal; font-size: 12px; color: var(--dim); margin-left: 8px; }
   .skill { border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; background: var(--panel-2); }
   .skillhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
