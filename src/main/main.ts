@@ -20,9 +20,10 @@ import { GovernorRookery } from "./rookerytools.js";
 import { GovernorColonies, colonyBrief, refoundBrief } from "./colonytools.js";
 import { GovernorCouncil } from "./counciltools.js";
 import { saveAttachment } from "./attachments.js";
+import { listSkills } from "./skills.js";
 import { probeAccount } from "./usage.js";
 import { listModels } from "./models.js";
-import { BOUNTY_OFFSET, HEX_DIRECTIONS, MAP_RADIUS, ROOKERY_OFFSET, artFor, hexAway, hexKey, hexPlus } from "../shared/types.js";
+import { BOUNTY_OFFSET, GUILDHALL_OFFSET, HEX_DIRECTIONS, MAP_RADIUS, ROOKERY_OFFSET, artFor, hexAway, hexKey, hexPlus } from "../shared/types.js";
 import type {
   Council,
   CouncilOp,
@@ -682,7 +683,7 @@ app.whenReady().then(() => {
    */
   const freeHexNear = (start: Hex): Hex => {
     const taken = new Set([...store.settlements.values()].map((s) => hexKey(s.hex)));
-    for (const h of [store.cottageHex, hexPlus(store.cottageHex, BOUNTY_OFFSET), hexPlus(store.cottageHex, ROOKERY_OFFSET)]) {
+    for (const h of [store.cottageHex, hexPlus(store.cottageHex, BOUNTY_OFFSET), hexPlus(store.cottageHex, ROOKERY_OFFSET), hexPlus(store.cottageHex, GUILDHALL_OFFSET)]) {
       taken.add(hexKey(h));
     }
     const seen = new Set([hexKey(start)]);
@@ -854,6 +855,14 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle("send", (_e, id: string, text: string) => sup.send(id, text));
+  // The Guildhall's skills room. Read-only: it reads skill files and changes nothing.
+  ipcMain.handle("listSkills", () => listSkills([...store.settlements.values()]));
+  // Open a skill file in whatever app opens .md files. Only skill files.
+  ipcMain.handle("openSkill", async (_e, path: string) => {
+    if (!/\/SKILL\.md$/.test(path)) throw new Error("Only skill files can be opened from the Guildhall.");
+    const err = await shell.openPath(path);
+    if (err) throw new Error(err);
+  });
   // An image dropped or pasted into a chat: saved in the settlement's folder, path returned.
   ipcMain.handle("attachImage", (_e, id: string, name: string, type: string, bytes: Uint8Array) => {
     const s = store.settlements.get(id);

@@ -53,6 +53,7 @@ JOBS = [
     # Figures, like your avatar: they stand beside a building rather than on a hex.
     ("warden", "warden", 512, False),
     ("rookery", "rookery", 512, True),
+    ("guildhall", "guildhall", 512, False),
 ]
 
 # Art exported with a transparency checkerboard painted into it rather than real
@@ -105,7 +106,7 @@ def key_checkerboard(img: Image.Image) -> Image.Image:
 
     def is_bg(p):
         r, g, b = p[0], p[1], p[2]
-        return min(r, g, b) >= 222 and max(r, g, b) - min(r, g, b) <= 2
+        return min(r, g, b) >= 205 and max(r, g, b) - min(r, g, b) <= 2
 
     seen = bytearray(w * h)
     q = deque()
@@ -501,7 +502,7 @@ def prepare_icon(size: int = 1024) -> None:
 
 # UI buttons. Each arrives as framed art on an opaque black square, so each is
 # cropped to its content and cut to the same squircle as the app icon.
-UI_ICONS = ["info", "home", "blank", "build", "bounty", "mail"]
+UI_ICONS = ["info", "home", "blank", "build", "bounty", "mail", "guild"]
 
 
 def prepare_ui_icons(size: int = 128) -> None:

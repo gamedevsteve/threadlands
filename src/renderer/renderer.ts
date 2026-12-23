@@ -6,7 +6,7 @@
  */
 import { hexCorners, hexDistance, hexEq, hexSpiral, hexToPixel, pixelToHex } from "./hex.js";
 import { Marked, marked } from "marked";
-import { BOUNTY_OFFSET, MAP_RADIUS, NOTIFY_WHEN, PERMISSION_MODES, ROOKERY_OFFSET, SETTLEMENT_ART, artFor, defaultArt } from "../shared/types.js";
+import { BOUNTY_OFFSET, GUILDHALL_OFFSET, MAP_RADIUS, NOTIFY_WHEN, PERMISSION_MODES, ROOKERY_OFFSET, SETTLEMENT_ART, artFor, defaultArt } from "../shared/types.js";
 import type {
   AccountBudget,
   FolderChoice,
@@ -77,7 +77,22 @@ type Keep = {
   onCouncils(cb: (c: Councils) => void): void;
   onFocusCouncil(cb: (colonyId: string) => void): void;
   refoundAsFork(id: string): Promise<Settlement>;
+  listSkills(): Promise<SkillInfo[]>;
+  openSkill(path: string): Promise<void>;
 };
+
+/** One skill, as the Guildhall shows it. Mirrors SkillInfo in src/main/skills.ts. */
+interface SkillInfo {
+  name: string;
+  description: string;
+  whenToUse: string | null;
+  typed: boolean;
+  auto: boolean;
+  argumentHint: string | null;
+  source: "yours" | "account" | "project";
+  settlements: string[];
+  path: string;
+}
 const keep = (window as unknown as { keep: Keep }).keep;
 
 // How far the map reaches and where the realm's own buildings stand are in
@@ -86,9 +101,12 @@ const keep = (window as unknown as { keep: Keep }).keep;
 function rookeryHex(): { q: number; r: number } {
   return { q: realm.cottageHex.q + ROOKERY_OFFSET.q, r: realm.cottageHex.r + ROOKERY_OFFSET.r };
 }
+function guildhallHex(): { q: number; r: number } {
+  return { q: realm.cottageHex.q + GUILDHALL_OFFSET.q, r: realm.cottageHex.r + GUILDHALL_OFFSET.r };
+}
 /** Hexes the realm's own buildings stand on. Nothing can be founded or moved there. */
 function isRealmHex(h: { q: number; r: number }): boolean {
-  return hexEq(h, realm.cottageHex) || hexEq(h, bountyHex()) || hexEq(h, rookeryHex());
+  return hexEq(h, realm.cottageHex) || hexEq(h, bountyHex()) || hexEq(h, rookeryHex()) || hexEq(h, guildhallHex());
 }
 function bountyHex(): { q: number; r: number } {
   return { q: realm.cottageHex.q + BOUNTY_OFFSET.q, r: realm.cottageHex.r + BOUNTY_OFFSET.r };
@@ -1386,6 +1404,18 @@ function draw(): void {
     }
   }
 
+  // The Guildhall.
+  {
+    const p = hexToPixel(guildhallHex(), size);
+    const { x, y } = worldToScreen(p.x, p.y);
+    const hovered = !!hover && hexEq(hover, guildhallHex());
+    drawSprite("guildhall", x, y, size, false, hovered ? [{ colour: "rgba(240,246,248,.85)", blur: size * 0.14, passes: 2 }] : []);
+    if (camera.zoom >= BANNER_ALL_BELOW || hovered) {
+      const foot = spriteFoot("guildhall", y, size);
+      plates.push(() => nameplate("Guildhall", x, foot, "#f0dcae", "#3a2a12"));
+    }
+  }
+
   // The rookery. Drawn as it is, but not open yet: its plate says so.
   {
     const p = hexToPixel(rookeryHex(), size);
@@ -1619,7 +1649,9 @@ function showCoord(h: { q: number; r: number } | null): void {
       ? "bounty board"
       : hexEq(h, rookeryHex())
         ? "rookery"
-        : settlementAt(h)?.name ?? "";
+        : hexEq(h, guildhallHex())
+          ? "Guildhall"
+          : settlementAt(h)?.name ?? "";
   coordEl.textContent = `q ${num(h.q)} · r ${num(h.r)}${what ? `  ·  ${what}` : ""}`;
 }
 
@@ -1826,12 +1858,18 @@ function clickHex(h: { q: number; r: number }): void {
     openRookery();
     return;
   }
+  if (hexEq(h, guildhallHex())) {
+    setBuilding(null);
+    openGuildhall();
+    return;
+  }
   if (hexEq(h, realm.cottageHex)) {
     selected = null;
     founding = null;
     cottageOpen = true;
     boardOpen = false;
     rookeryOpen = false;
+    guildOpen = false;
     councilOpen = null;
     setBuilding(null);
     void refreshBudgets();
@@ -1842,6 +1880,7 @@ function clickHex(h: { q: number; r: number }): void {
   cottageOpen = false;
   boardOpen = false;
   rookeryOpen = false;
+  guildOpen = false;
   councilOpen = null;
   if (s) {
     selected = s.id;
@@ -2359,6 +2398,7 @@ function openBoard(): void {
   cottageOpen = false;
   founding = null;
   rookeryOpen = false;
+  guildOpen = false;
   councilOpen = null;
   boardOpen = true;
   layers = [];
@@ -2781,6 +2821,122 @@ let shareReplies = false;
 /** The letter whose plain-language version is being written, if any. */
 let writingPlain: string | null = null;
 
+// ── the Guildhall ───────────────────────────────────────────────────────────
+//
+// Where the realm's kit can be seen. First room: skills — every one a governor
+// can use, where it lives, and what sets it off. Read-only; the guild artisan,
+// who makes new ones, is still to come.
+
+let guildOpen = false;
+let skills: SkillInfo[] = [];
+let skillsLoading = false;
+
+function openGuildhall(): void {
+  selected = null;
+  cottageOpen = false;
+  founding = null;
+  boardOpen = false;
+  rookeryOpen = false;
+  councilOpen = null;
+  guildOpen = true;
+  layers = [];
+  void refreshSkills();
+  render();
+}
+
+function goToGuildhall(): void {
+  const p = hexToPixel(guildhallHex(), Math.round(74 * BOUNTY_ZOOM * 10) / 10);
+  flyTo(-p.x, -p.y, BOUNTY_ZOOM);
+  setBuilding(null);
+  openGuildhall();
+}
+
+async function refreshSkills(): Promise<void> {
+  skillsLoading = true;
+  try {
+    skills = await keep.listSkills();
+  } catch (e) {
+    toast(String((e as Error)?.message ?? e));
+  }
+  skillsLoading = false;
+  if (guildOpen) render();
+}
+
+/** The description, with its "use this when / triggers" sentences picked out. */
+function triggerHtml(text: string): string {
+  const sentences = text.match(/[^.!?]+[.!?]*\s*/g) ?? [text];
+  return sentences
+    .map((t) =>
+      /\b(use (this|it|when|whenever|for)|trigger|whenever|when the user|when you|invoke|asks? (to|for|about))\b/i.test(t)
+        ? `<mark>${esc(t)}</mark>`
+        : esc(t),
+    )
+    .join("");
+}
+
+function renderSkill(k: SkillInfo): string {
+  const ways = [
+    k.typed ? `<span class="chip">type <code>/${esc(k.name)}${k.argumentHint ? " " + esc(k.argumentHint) : ""}</code></span>` : "",
+    k.auto
+      ? `<span class="chip">picked up when a request matches the description</span>`
+      : `<span class="chip warn">only when typed: the governor never picks it by itself</span>`,
+  ].join("");
+  const where = k.source === "project" ? `<div class="muted">for ${esc(k.settlements.join(", "))}</div>` : "";
+  return `<div class="skill">
+      <div class="skillhead"><b>${esc(k.name)}</b><button class="mini" data-open-skill="${esc(k.path)}">Open</button></div>
+      ${where}
+      <div class="ways">${ways}</div>
+      <div class="trigger">${triggerHtml(k.description) || '<span class="muted">No description, so the governor has nothing to match a request against. It will only run if typed.</span>'}</div>
+      ${k.whenToUse ? `<div class="trigger"><span class="muted">When to use:</span> ${esc(k.whenToUse)}</div>` : ""}
+    </div>`;
+}
+
+function renderGuildPane(): void {
+  const scrolls = new Map<string, number>();
+  pane.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => scrolls.set(el.dataset.scroll!, el.scrollTop));
+  const group = (title: string, note: string, list: SkillInfo[]) =>
+    list.length
+      ? `<h3>${esc(title)}<span>${esc(note)}</span></h3>${list.map(renderSkill).join("")}`
+      : "";
+  const yours = skills.filter((k) => k.source === "yours");
+  const account = skills.filter((k) => k.source === "account");
+  const project = skills.filter((k) => k.source === "project");
+  const body = skillsLoading && !skills.length
+    ? '<div class="muted">Reading the skills…</div>'
+    : group("Your skills", "~/.claude/skills · every governor", yours) +
+      group("From your Claude account", "synced · every governor", account) +
+      group("Project skills", "a project's .claude/skills · that settlement only", project) +
+      (skills.length ? "" : '<div class="muted">No skills found.</div>');
+  pane.innerHTML = `<div class="shead">
+      <nav class="who crumbs" id="crumbs">${crumbs("The Guildhall", "", `${skills.length} skills`)}</nav>
+    </div>
+    <div class="chatwrap">
+      <div class="chatscroll boardsheet guild" data-scroll="guild">
+        <p class="muted hint">Every skill a governor can use, and what sets it off. A skill runs when you type its
+          name after a slash, or when the governor decides your request matches its description, so the
+          description is the trigger: the highlighted parts are what it listens for. Claude Code's own built-in
+          skills are not listed.</p>
+        ${body}
+        <h3>The guild artisan<span>coming</span></h3>
+        <p class="muted">A resident here, like the warden at the board, who makes new skills and sharpens the
+          descriptions of old ones so they fire when they should.</p>
+      </div>
+    </div>`;
+  composer.classList.add("hidden");
+  terminalBtn.classList.add("hidden");
+  hint.textContent = "the Guildhall";
+  pane.querySelectorAll<HTMLElement>("[data-scroll]").forEach((el) => {
+    const top = scrolls.get(el.dataset.scroll!);
+    if (top !== undefined) el.scrollTop = top;
+  });
+  pane.querySelectorAll<HTMLButtonElement>("[data-open-skill]").forEach((b) =>
+    b.addEventListener("click", () => {
+      keep.openSkill(b.dataset.openSkill!).catch((e) => toast(String((e as Error)?.message ?? e)));
+    }),
+  );
+  bindCrumbs();
+}
+
 function openRookery(): void {
   selected = null;
   cottageOpen = false;
@@ -2788,6 +2944,7 @@ function openRookery(): void {
   boardOpen = false;
   councilOpen = null;
   rookeryOpen = true;
+  guildOpen = false;
   layers = [];
   openLetter = null;
   deleteArmed = null;
@@ -3104,6 +3261,7 @@ function openCouncil(colonyId: string): void {
   founding = null;
   boardOpen = false;
   rookeryOpen = false;
+  guildOpen = false;
   councilOpen = colonyId;
   proposalOpen = null;
   layers = [];
@@ -3335,7 +3493,12 @@ function render(): void {
   if (!realm) return;
   invalidate();
   const s = selected ? byId.get(selected) : null;
-  pane.classList.toggle("split", (!!s && !cottageOpen && !founding) || boardOpen || rookeryOpen || !!councilOpen);
+  pane.classList.toggle("split", (!!s && !cottageOpen && !founding) || boardOpen || rookeryOpen || !!councilOpen || guildOpen);
+
+  if (guildOpen) {
+    renderGuildPane();
+    return;
+  }
 
   if (councilOpen) {
     renderCouncilPane();
@@ -3753,14 +3916,43 @@ paceBtn.addEventListener("click", () => {
 // does not bubble), and re-check whenever the pane's contents change.
 
 const toBottomBtn = document.getElementById("tobottom")!;
-const chatScroller = (): HTMLElement | null =>
-  pane.querySelector<HTMLElement>("#chat.chatscroll") ??
-  (pane.querySelector("#chat") ? pane : null);
+
+/** The conversation the panel is showing, if it is showing one, and what it is. */
+function conversation(): { key: string; el: HTMLElement | null } {
+  if (councilOpen) return { key: `council:${councilOpen}`, el: pane.querySelector<HTMLElement>('[data-scroll="council"]') };
+  if (rookeryOpen) {
+    const layer = pane.querySelector<HTMLElement>('.layer.open[data-scroll="letter"]');
+    return openLetter && layer ? { key: `letter:${openLetter}`, el: layer } : { key: "", el: null };
+  }
+  const chat =
+    pane.querySelector<HTMLElement>("#chat.chatscroll") ?? (pane.querySelector("#chat") ? pane : null);
+  if (boardOpen) return { key: "board", el: chat };
+  if (selected && !cottageOpen && !founding && chat) return { key: `chat:${selected}`, el: chat };
+  return { key: "", el: null };
+}
+const chatScroller = (): HTMLElement | null => conversation().el;
+
+/**
+ * Every conversation opens at its newest message. Renders after that keep your
+ * place (see the scroll keeping in each pane); only a change of conversation —
+ * another settlement, the council, a letter — lands at the bottom again.
+ */
+let shownConversation = "";
+function openAtNewest(): void {
+  const { key, el } = conversation();
+  if (key === shownConversation) return;
+  shownConversation = key;
+  if (el) el.scrollTop = el.scrollHeight;
+}
 
 function updateToBottom(): void {
   const el = chatScroller();
   const away = !!el && el.scrollHeight - el.scrollTop - el.clientHeight > 150;
   toBottomBtn.classList.toggle("hidden", !away);
+  if (!away) return;
+  // Float just above the message box when there is one, else at the panel's foot.
+  const box = composer.classList.contains("hidden") ? 0 : composer.offsetHeight;
+  toBottomBtn.style.bottom = `${box + 14}px`;
 }
 
 toBottomBtn.addEventListener("click", () => {
@@ -3768,7 +3960,7 @@ toBottomBtn.addEventListener("click", () => {
   if (el) el.scrollTop = el.scrollHeight;
 });
 pane.addEventListener("scroll", updateToBottom, { capture: true, passive: true });
-new MutationObserver(() => requestAnimationFrame(() => { updateToBottom(); drawPace(); })).observe(pane, { childList: true, subtree: true });
+new MutationObserver(() => requestAnimationFrame(() => { openAtNewest(); updateToBottom(); drawPace(); })).observe(pane, { childList: true, subtree: true });
 window.addEventListener("resize", updateToBottom);
 
 // ── images in the chat ──────────────────────────────────────────────────────
@@ -3937,6 +4129,7 @@ window.addEventListener("keydown", (e) => {
     cottageOpen = false;
     boardOpen = false;
     rookeryOpen = false;
+    guildOpen = false;
     councilOpen = null;
     render();
     return;
@@ -4023,6 +4216,7 @@ document.getElementById("go-bounty")!.addEventListener("click", () => {
 
 // The rookery is not open yet, so its button only takes you there.
 document.getElementById("go-rookery")!.addEventListener("click", () => goToRookery());
+document.getElementById("go-guild")!.addEventListener("click", () => goToGuildhall());
 
 const zoomWin = document.getElementById("zoomwin") as HTMLButtonElement;
 const setZoomLabel = (big: boolean) => { zoomWin.textContent = big ? "Restore" : "Fill screen"; };
@@ -4117,7 +4311,7 @@ const REALM_BUILDINGS: RealmBuilding[] = [
     go: goToBoard,
   },
   { id: "rookery", name: "The rookery", sprite: "rookery", sub: () => rookeryStatus(), go: goToRookery },
-  { id: "guildhall", name: "The Guildhall", sprite: "", sub: () => "planned · rules and tools" },
+  { id: "guildhall", name: "The Guildhall", sprite: "guildhall", sub: () => "skills, and the guild artisan", go: goToGuildhall },
 ];
 
 function renderRealmList(): string {
@@ -4138,6 +4332,7 @@ function goToCottage(): void {
   founding = null;
   boardOpen = false;
   rookeryOpen = false;
+  guildOpen = false;
   councilOpen = null;
   cottageOpen = true;
   layers = [];
@@ -4164,6 +4359,7 @@ function goToSettlement(id: string): void {
   cottageOpen = false;
   boardOpen = false;
   rookeryOpen = false;
+  guildOpen = false;
   councilOpen = null;
   founding = null;
   layers = [];
@@ -4179,6 +4375,7 @@ keep.onFocusSettlement((id) => {
   cottageOpen = false;
   boardOpen = false;
   rookeryOpen = false;
+  guildOpen = false;
   councilOpen = null;
   founding = null;
   // Bring it into view: a flag you clicked from the Dock may be off screen.
@@ -4348,6 +4545,7 @@ window.addEventListener("resize", () => {
     cottageOpen = false;
     boardOpen = false;
     rookeryOpen = false;
+    guildOpen = false;
     councilOpen = null;
     founding = null;
     render();
@@ -4376,6 +4574,7 @@ window.addEventListener("resize", () => {
     cottageOpen = true;
     boardOpen = false;
     rookeryOpen = false;
+    guildOpen = false;
     councilOpen = null;
     void refreshBudgets();
   },
@@ -4429,6 +4628,7 @@ window.addEventListener("resize", () => {
       "bounty-board",
       "warden",
       "rookery",
+      "guildhall",
       "banner",
       "flag-pole",
       ...Array.from({ length: FLAG_FRAMES }, (_, i) => `flag-${i}`),

@@ -242,7 +242,7 @@
     --accent: #8a6410;
     --working: #3d7a5c;
     --flag: #a33a22;
-    min-width: 0;
+    min-width: 0; position: relative;
     display: flex; flex-direction: column;
     min-height: 0; overflow: hidden;
     color: var(--ink);
@@ -658,13 +658,24 @@
   .msg .pacetag { display: block; font-size: 11px; opacity: .6; margin: 0 0 4px; letter-spacing: .02em; }
   /* Floats over the foot of the conversation whenever you have scrolled up. */
   .tobottom {
-    position: absolute; right: 18px; bottom: calc(100% + 10px); z-index: 3;
+    position: absolute; right: 22px; bottom: 16px; z-index: 6;
     width: 34px; height: 34px; padding: 0; border-radius: 17px;
     font-size: 18px; line-height: 32px; text-align: center; cursor: pointer;
     background: var(--accent); color: #fff; border: 1px solid #0003;
     box-shadow: 0 2px 8px #0005;
   }
   .tobottom.hidden { display: none; }
+  /* The Guildhall's skills room. */
+  .guild h3 { margin: 18px 0 8px; }
+  .guild h3 span { font-weight: normal; font-size: 12px; color: var(--dim); margin-left: 8px; }
+  .skill { border: 1px solid var(--edge); border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; background: var(--panel-2); }
+  .skillhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .skill .ways { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .skill .chip { font-size: 11.5px; border: 1px solid var(--edge); border-radius: 10px; padding: 1px 8px; }
+  .skill .chip.warn { border-color: var(--flag); color: var(--flag); }
+  .skill .trigger { font-size: 13px; line-height: 1.45; margin-top: 4px; }
+  .skill mark { background: rgba(196, 150, 40, .28); color: inherit; border-radius: 2px; padding: 0 1px; }
+  .skill .mini { font-size: 12px; padding: 2px 10px; }
   /* Images waiting to go with the next message. */
   .attachments { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
   .attachments .att { position: relative; width: 64px; height: 64px; border-radius: 6px; overflow: hidden;
@@ -737,6 +748,9 @@
     <button class="railbtn" id="go-rookery" title="Go to the rookery">
       <img src="./assets/mail.png" alt="Go to the rookery" />
     </button>
+    <button class="railbtn" id="go-guild" title="Go to the Guildhall">
+      <img src="./assets/guild.png" alt="Go to the Guildhall" />
+    </button>
   </div>
   <!-- Filled by the renderer from SETTLEMENT_ART, so the houses on offer are
        always the houses that exist. -->
@@ -744,9 +758,9 @@
   <div class="inhand hidden" id="inhand"></div>
   <div class="splitter" id="splitter" title="Drag to resize · double-click to reset"></div>
   <aside>
+    <button class="tobottom hidden" id="tobottom" title="Jump to the newest message" aria-label="Jump to the newest message">↓</button>
     <div class="pane" id="pane"></div>
     <div class="composer hidden" id="composer">
-      <button class="tobottom hidden" id="tobottom" title="Jump to the newest message" aria-label="Jump to the newest message">↓</button>
       <div class="grip" id="prompt-grip" title="Drag to make the message box taller · double-click to reset"></div>
       <div class="attachments hidden" id="attachments"></div>
       <textarea id="prompt" rows="3" placeholder="Talk to the governor…  (Enter sends, Shift+Enter for a new line)"></textarea>

@@ -22,6 +22,8 @@ export const MAP_RADIUS = 14;
 export const BOUNTY_OFFSET: Hex = { q: -6, r: 3 };
 /** The rookery: up and to the right of the cottage. */
 export const ROOKERY_OFFSET: Hex = { q: 2, r: -4 };
+/** The Guildhall: up and left of the cottage, the rookery's mirror image. */
+export const GUILDHALL_OFFSET: Hex = { q: -2, r: -2 };
 
 /** The six neighbours of a flat-top axial hex. See hex.ts for the rest of the math. */
 export const HEX_DIRECTIONS: Hex[] = [

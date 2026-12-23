@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("keep", {
   raze: (id: string) => ipcRenderer.invoke("raze", id),
   move: (id: string, hex: { q: number; r: number }) => ipcRenderer.invoke("move", id, hex),
   send: (id: string, text: string) => ipcRenderer.invoke("send", id, text),
+  listSkills: () => ipcRenderer.invoke("listSkills"),
+  openSkill: (path: string) => ipcRenderer.invoke("openSkill", path),
   attachImage: (id: string, name: string, type: string, bytes: Uint8Array) =>
     ipcRenderer.invoke("attachImage", id, name, type, bytes),
   answerFlag: (id: string, answer: boolean | string) => ipcRenderer.invoke("answerFlag", id, answer),
